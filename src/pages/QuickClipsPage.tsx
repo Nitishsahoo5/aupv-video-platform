@@ -123,7 +123,7 @@ export function QuickClipsPage() {
       <div className="flex h-[calc(100vh-4rem)] flex-col items-center justify-center text-center">
         <Zap className="h-10 w-10 text-slate-600" />
         <p className="mt-3 text-slate-400">No QuickClips yet.</p>
-        <button onClick={() => navigate({ name: 'upload' })} className="mt-4 text-amber-400 hover:underline">
+        <button onClick={() => navigate({ name: 'upload' })} className="mt-4 inline-flex min-h-11 items-center rounded-lg px-4 py-2 text-sm font-semibold text-amber-400 hover:underline hover:bg-white/5">
           Upload the first one
         </button>
       </div>

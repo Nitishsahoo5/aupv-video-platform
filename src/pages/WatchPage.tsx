@@ -394,7 +394,6 @@ export function WatchPage({ id }: { id: string }) {
           {!isOwner && (
             <button
               onClick={toggleFollow}
-              disabled={!user}
               className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold transition active:scale-95 ${
                 isFollowing
                   ? 'bg-white/5 text-slate-200 hover:bg-white/10'

@@ -79,7 +79,8 @@ export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
             <button
               type="button"
               onClick={() => { setInputValue(''); inputRef.current?.focus(); }}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+              className="absolute right-2 top-1/2 -translate-y-1/2 flex min-h-8 min-w-8 items-center justify-center text-slate-400 hover:text-white"
+              aria-label="Clear search input"
             >
               <X className="h-4 w-4" />
             </button>

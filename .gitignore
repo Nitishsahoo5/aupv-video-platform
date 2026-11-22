@@ -29,3 +29,5 @@ dist-ssr
 .aupv-local/
 supabase/.temp/
 .amazonq/
+.backup/
+*.zip

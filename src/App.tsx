@@ -39,9 +39,9 @@ function Routes() {
     case 'profile':
       return <ProfilePage />;
     case 'login':
-      return <AuthPage mode="login" />;
+      return <AuthPage key="login" mode="login" />;
     case 'signup':
-      return <AuthPage mode="signup" />;
+      return <AuthPage key="signup" mode="signup" />;
     case 'search':
       return <SearchPage initialQuery={route.q} />;
     case 'studio':
