@@ -1,11 +1,14 @@
 import { SecureVideo } from '@/components/SecureVideo';
-import { useEffect, useState, useRef } from 'react';
-import { Zap, ArrowBigDown, Share2, Eye, Check, Trash2, Send, Flag, X } from 'lucide-react';
-import { supabase, type Video, type Profile, type Comment } from '@/lib/supabase';
+import { useEffect, useState, useRef, useCallback } from 'react';
+import { Zap, ArrowBigDown, Share2, Eye, Check, Trash2, Send, Flag, X, Clock, Play, RotateCcw } from 'lucide-react';
+import { supabase, type Video, type Profile, type Comment, type VideoWithProfile } from '@/lib/supabase';
 import { useAuth } from '@/lib/auth';
 import { navigate } from '@/lib/router';
-import { Avatar, formatCount, timeAgo } from '@/lib/ui';
+import { Avatar, formatCount, formatDuration, timeAgo } from '@/lib/ui';
 import { AddToCollection } from '@/components/AddToCollection';
+import { CompactVideoCard, CompactVideoCardSkeleton } from '@/components/CompactVideoCard';
+import { saveWatchProgress, getWatchProgress } from '@/lib/watchProgress';
+import { isWatchLater, toggleWatchLater } from '@/lib/watchLater';
 
 type FullComment = Comment & { profile?: Profile };
 
@@ -14,6 +17,8 @@ export function WatchPage({ id }: { id: string }) {
   const [video, setVideo] = useState<Video | null>(null);
   const [creator, setCreator] = useState<Profile | null>(null);
   const [comments, setComments] = useState<FullComment[]>([]);
+  const [recommendations, setRecommendations] = useState<VideoWithProfile[]>([]);
+  const [recsLoading, setRecsLoading] = useState(true);
   const [boosted, setBoosted] = useState(false);
   const [downvoted, setDownvoted] = useState(false);
   const [boostCount, setBoostCount] = useState(0);
@@ -32,9 +37,59 @@ export function WatchPage({ id }: { id: string }) {
   const [reportError, setReportError] = useState('');
   const [reportSubmitting, setReportSubmitting] = useState(false);
 
-  // Bug fix #7: use refs to prevent concurrent double-clicks, always reset in finally.
+  // Watch Later state
+  const [savedLater, setSavedLater] = useState(false);
+
+  // Autoplay & countdown state
+  const [autoplay, setAutoplay] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('aupv_autoplay') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const countdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Watch progress & resume state
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const videoMetaRef = useRef<{ title?: string; thumbnail_url?: string; creator_name?: string }>({});
+  const lastSavedTime = useRef<number>(0);
+  const [resumedTime, setResumedTime] = useState<number | null>(null);
+  const [showResumeBanner, setShowResumeBanner] = useState(false);
+
   const boostBusy = useRef(false);
   const downvoteBusy = useRef(false);
+
+  // Toggle autoplay preference
+  const toggleAutoplay = () => {
+    const next = !autoplay;
+    setAutoplay(next);
+    try {
+      localStorage.setItem('aupv_autoplay', String(next));
+    } catch {
+      // ignore
+    }
+    if (!next && countdown !== null) {
+      cancelCountdown();
+    }
+  };
+
+  const cancelCountdown = useCallback(() => {
+    if (countdownIntervalRef.current) {
+      clearInterval(countdownIntervalRef.current);
+      countdownIntervalRef.current = null;
+    }
+    setCountdown(null);
+  }, []);
+
+  const recordProgress = useCallback(
+    (time: number, duration: number) => {
+      if (!id || time <= 0) return;
+      void saveWatchProgress(id, time, duration, user, videoMetaRef.current);
+    },
+    [id, user]
+  );
 
   useEffect(() => {
     let active = true;
@@ -43,9 +98,18 @@ export function WatchPage({ id }: { id: string }) {
     setBoosted(false);
     setDownvoted(false);
     setIsFollowing(false);
+    setSavedLater(false);
+    setResumedTime(null);
+    setShowResumeBanner(false);
+    cancelCountdown();
 
     (async () => {
-      // ── 1. Load video ──────────────────────────────────────────────────────
+      // ── 1. Check Watch Later status ─────────────────────────────────────────
+      void isWatchLater(id, user).then((saved) => {
+        if (active) setSavedLater(saved);
+      });
+
+      // ── 2. Load video ──────────────────────────────────────────────────────
       const { data: v, error: ve } = await supabase
         .from('videos')
         .select('*')
@@ -63,25 +127,25 @@ export function WatchPage({ id }: { id: string }) {
       setVideo(vid);
       setBoostCount(vid.boost_count);
       setDownvoteCount(vid.downvote_count);
+      videoMetaRef.current.title = vid.title;
+      videoMetaRef.current.thumbnail_url = vid.thumbnail_url;
 
-      // ── 2. Load creator profile ────────────────────────────────────────────
-      // Bug fix #4/#8: select only columns that exist in the live schema.
-      // 'role' is in an unapplied migration — omit it here so PostgREST
-      // doesn't return a column-not-found error that empties the result.
+      // ── 3. Load creator profile ────────────────────────────────────────────
       const { data: prof } = await supabase
         .from('profiles')
         .select('id, display_name, bio, avatar_url, created_at')
         .eq('id', vid.user_id)
         .maybeSingle();
 
-      if (active) setCreator((prof as Profile) ?? null);
+      if (active && prof) {
+        setCreator(prof as Profile);
+        videoMetaRef.current.creator_name = (prof as Profile).display_name;
+      }
 
-      // ── 3. Increment view count ────────────────────────────────────────────
-      // The server counts signed-in accounts once per video per hour. Anonymous
-      // playback is available, but has no trustworthy identity for view counts.
+      // ── 4. Increment view count ────────────────────────────────────────────
       if (user) await supabase.rpc('increment_view_count', { p_video_id: id });
 
-      // ── 4. Per-user state (boost / downvote / follow) ──────────────────────
+      // ── 5. Per-user state (boost / downvote / follow) ──────────────────────
       if (user) {
         const [{ data: b }, { data: d }, { data: f }] = await Promise.all([
           supabase.from('boosts').select('id').eq('video_id', id).eq('user_id', user.id).maybeSingle(),
@@ -95,9 +159,7 @@ export function WatchPage({ id }: { id: string }) {
         }
       }
 
-      // ── 5. Load comments (Talks) ───────────────────────────────────────────
-      // Bug fix #4: omit 'role' from the profile sub-select — column absent
-      // in the live schema causes PostgREST to return an error for every row.
+      // ── 6. Load comments ───────────────────────────────────────────────────
       const { data: cs } = await supabase
         .from('comments')
         .select('*, profile:aupv_comment_profile(id, display_name, bio, avatar_url, created_at)')
@@ -107,14 +169,157 @@ export function WatchPage({ id }: { id: string }) {
 
       if (active) setComments((cs as unknown as FullComment[]) ?? []);
 
+      // ── 7. Load & rank recommendations ────────────────────────────────────
+      setRecsLoading(true);
+      try {
+        let recQuery: any = supabase
+          .from('videos')
+          .select('*, profile:aupv_video_profile(id, display_name, bio, avatar_url, created_at)');
+        if (typeof recQuery.neq === 'function') {
+          recQuery = recQuery.neq('id', id);
+        }
+        if (typeof recQuery.eq === 'function') {
+          recQuery = recQuery.eq('is_quickclip', false);
+        }
+        if (typeof recQuery.limit === 'function') {
+          recQuery = recQuery.limit(20);
+        }
+        const { data: recData } = await recQuery;
+
+        if (active && recData && Array.isArray(recData)) {
+          const currentTags = Array.isArray((vid as any).tags) ? ((vid as any).tags as string[]) : [];
+          const ranked = (recData as unknown as VideoWithProfile[])
+            .filter((item) => item.id !== id)
+            .map((item) => {
+              let score = 0;
+              const itemTags = Array.isArray((item as any).tags) ? ((item as any).tags as string[]) : [];
+              const sharedTags = itemTags.filter((t) => currentTags.includes(t)).length;
+              score += sharedTags * 10;
+              if (item.user_id === vid.user_id) score += 6;
+              score += (item.boost_count || 0) * 2 + (item.view_count || 0) * 0.1;
+              return { item, score };
+            })
+            .sort((a, b) => b.score - a.score)
+            .map((x) => x.item)
+            .slice(0, 10);
+
+          setRecommendations(ranked);
+          setRecsLoading(false);
+        } else if (active) {
+          setRecsLoading(false);
+        }
+      } catch {
+        if (active) setRecsLoading(false);
+      }
+
+      // ── 8. Check saved watch progress for resume ───────────────────────────
+      try {
+        const savedProgress = await getWatchProgress(id, user);
+        if (active && savedProgress && savedProgress >= 5) {
+          setResumedTime(savedProgress);
+          setShowResumeBanner(true);
+          if (videoRef.current) {
+            videoRef.current.currentTime = savedProgress;
+          }
+        }
+      } catch {
+        // ignore progress check error
+      }
+
       if (active) setLoading(false);
     })();
 
-    return () => { active = false; };
+    // Listen for watch later custom events
+    const handleWatchLaterChange = (e: Event) => {
+      const customEvent = e as CustomEvent<{ videoId: string; saved: boolean }>;
+      if (customEvent.detail && customEvent.detail.videoId === id) {
+        setSavedLater(customEvent.detail.saved);
+      }
+    };
+    window.addEventListener('aupv_watch_later_change', handleWatchLaterChange);
+
+    return () => {
+      active = false;
+      cancelCountdown();
+      window.removeEventListener('aupv_watch_later_change', handleWatchLaterChange);
+      // Save progress on unmount if playing
+      if (videoRef.current && videoRef.current.currentTime > 5 && videoRef.current.duration > 0) {
+        void saveWatchProgress(id, videoRef.current.currentTime, videoRef.current.duration, user, videoMetaRef.current);
+      }
+    };
   }, [id, user]);
 
+  // Video playback callbacks
+  const handleLoadedMetadata = () => {
+    if (resumedTime && videoRef.current && resumedTime > 5) {
+      videoRef.current.currentTime = resumedTime;
+    }
+  };
+
+  const handleTimeUpdate = () => {
+    if (!videoRef.current) return;
+    const current = videoRef.current.currentTime;
+    const duration = videoRef.current.duration;
+    if (Math.abs(current - lastSavedTime.current) >= 5) {
+      lastSavedTime.current = current;
+      recordProgress(current, duration);
+    }
+  };
+
+  const handlePause = () => {
+    if (videoRef.current && videoRef.current.currentTime > 5 && videoRef.current.duration > 0) {
+      recordProgress(videoRef.current.currentTime, videoRef.current.duration);
+    }
+  };
+
+  // Video ended -> Autoplay Next Video Countdown
+  const handleVideoEnded = () => {
+    if (videoRef.current && videoRef.current.duration) {
+      recordProgress(videoRef.current.duration, videoRef.current.duration);
+    }
+
+    if (!autoplay || recommendations.length === 0) return;
+
+    const nextVid = recommendations[0];
+    if (!nextVid) return;
+
+    setCountdown(5);
+    cancelCountdown();
+
+    countdownIntervalRef.current = setInterval(() => {
+      setCountdown((prev) => {
+        if (prev === null || prev <= 1) {
+          cancelCountdown();
+          navigate({ name: 'watch', id: nextVid.id });
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+  };
+
+  const playNextNow = () => {
+    cancelCountdown();
+    if (recommendations.length > 0) {
+      navigate({ name: 'watch', id: recommendations[0].id });
+    }
+  };
+
+  const handleRestartVideo = () => {
+    if (videoRef.current) {
+      videoRef.current.currentTime = 0;
+      videoRef.current.play().catch(() => {});
+    }
+    setShowResumeBanner(false);
+  };
+
+  // ── Watch Later Toggle ─────────────────────────────────────────────────────
+  const toggleWatchLaterAction = async () => {
+    const nextState = await toggleWatchLater(id, user);
+    setSavedLater(nextState);
+  };
+
   // ── Boost ──────────────────────────────────────────────────────────────────
-  // Busy ref prevents double-clicks. Optimistic update rolls back on DB error.
   const toggleBoost = async () => {
     if (!user) { navigate({ name: 'login' }); return; }
     if (boostBusy.current) return;
@@ -123,7 +328,7 @@ export function WatchPage({ id }: { id: string }) {
       if (boosted) {
         const { error: err } = await supabase
           .from('boosts').delete().eq('video_id', id).eq('user_id', user.id);
-        if (err) return; // leave state unchanged on failure
+        if (err) return;
         setBoosted(false);
         setBoostCount((c) => Math.max(0, c - 1));
       } else {
@@ -193,7 +398,6 @@ export function WatchPage({ id }: { id: string }) {
     if (!body || posting) return;
     setPosting(true);
     try {
-      // Bug fix #8: omit 'role' from profile sub-select.
       const { data } = await supabase
         .from('comments')
         .insert({ video_id: id, user_id: user.id, body })
@@ -231,7 +435,9 @@ export function WatchPage({ id }: { id: string }) {
         await navigator.clipboard.writeText(url);
         setSpreadCopied(true);
         setTimeout(() => setSpreadCopied(false), 2000);
-      } catch { /* clipboard unavailable */ }
+      } catch {
+        /* ignore */
+      }
     }
   };
 
@@ -247,14 +453,19 @@ export function WatchPage({ id }: { id: string }) {
     });
     setReportSubmitting(false);
     if (error) {
-      // 42P01 = undefined_table; PGRST116 = PostgREST table-not-found
-      const isMissing = error.code === '42P01' || error.code === 'PGRST116' ||
+      const isMissing =
+        error.code === '42P01' ||
+        error.code === 'PGRST116' ||
         error.message?.toLowerCase().includes('does not exist');
       if (isMissing) {
         setReportUnavailable(true);
         return;
       }
-      setReportError(error.code === '23505' ? 'You have already reported this video.' : 'Could not submit your report. Please try again.');
+      setReportError(
+        error.code === '23505'
+          ? 'You have already reported this video.'
+          : 'Could not submit your report. Please try again.'
+      );
       return;
     }
     setReportSent(true);
@@ -266,13 +477,23 @@ export function WatchPage({ id }: { id: string }) {
     }, 1500);
   };
 
-  // ── Render: loading skeleton ───────────────────────────────────────────────
+  // ── Loading Skeleton ───────────────────────────────────────────────────────
   if (loading) {
     return (
-      <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
-        <div className="aspect-video rounded-2xl bg-white/5 aupv-shimmer relative overflow-hidden" />
-        <div className="mt-4 h-6 w-2/3 rounded bg-white/5" />
-        <div className="mt-2 h-4 w-1/3 rounded bg-white/5" />
+      <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+          <div className="lg:col-span-8 space-y-4">
+            <div className="aspect-video rounded-2xl bg-white/5 aupv-shimmer relative overflow-hidden" />
+            <div className="h-6 w-2/3 rounded bg-white/5" />
+            <div className="h-4 w-1/3 rounded bg-white/5" />
+          </div>
+          <div className="lg:col-span-4 space-y-3">
+            <div className="h-6 w-24 rounded bg-white/5" />
+            {Array.from({ length: 4 }).map((_, i) => (
+              <CompactVideoCardSkeleton key={i} />
+            ))}
+          </div>
+        </div>
       </div>
     );
   }
@@ -289,189 +510,342 @@ export function WatchPage({ id }: { id: string }) {
   }
 
   const isOwner = user?.id === video.user_id;
-
-  // Bug fix #5: tags / visibility may be absent on the live schema — guard both.
   const tags: string[] = Array.isArray((video as Video & { tags?: string[] }).tags)
     ? (video as Video & { tags?: string[] }).tags!
     : [];
 
+  const nextVideo = recommendations[0];
+
   return (
-    <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
-      {/* Player */}
-      <div className="overflow-hidden rounded-2xl border border-white/5 bg-black">
-        <SecureVideo
-          key={video.video_url}
-          src={video.video_url}
-          controls
-          autoPlay
-          playsInline
-          className="aspect-video w-full bg-black"
-        />
-      </div>
+    <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+        {/* Main Column (Player, Actions, Comments) */}
+        <div className="lg:col-span-8 space-y-4 min-w-0">
+          {/* Player & Overlays */}
+          <div className="relative overflow-hidden rounded-2xl border border-white/5 bg-black shadow-2xl">
+            <SecureVideo
+              ref={videoRef}
+              key={video.video_url}
+              src={video.video_url}
+              controls
+              autoPlay
+              playsInline
+              onLoadedMetadata={handleLoadedMetadata}
+              onTimeUpdate={handleTimeUpdate}
+              onPause={handlePause}
+              onEnded={handleVideoEnded}
+              className="aspect-video w-full bg-black"
+            />
 
-      <div className="mt-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <h1 className="text-xl font-bold leading-tight sm:text-2xl">{video.title}</h1>
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <Eye className="h-4 w-4" /> {formatCount(video.view_count)} views
-          </div>
-        </div>
-
-        {video.description && (
-          <p className="mt-2 whitespace-pre-wrap text-sm text-slate-300">{video.description}</p>
-        )}
-
-        {/* Bug fix #5: only render tags section when the array is non-empty */}
-        {tags.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {tags.map((tag) => (
-              <span key={tag} className="rounded-full bg-white/5 px-2.5 py-0.5 text-xs text-slate-400">
-                #{tag}
-              </span>
-            ))}
-          </div>
-        )}
-
-        {/* Action bar */}
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <button
-            onClick={toggleBoost}
-            className={`flex min-h-11 items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition active:scale-95 ${
-              boosted
-                ? 'bg-gradient-to-r from-amber-400 to-pink-500 text-black'
-                : 'bg-white/5 text-slate-200 hover:bg-white/10'
-            }`}
-          >
-            <Zap className={`h-4 w-4 ${popBoost ? 'aupv-pop' : ''}`} fill={boosted ? 'black' : 'none'} />
-            Boost · {formatCount(boostCount)}
-          </button>
-
-          <button
-            onClick={toggleDownvote}
-            className={`flex min-h-11 items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition active:scale-95 ${
-              downvoted ? 'bg-rose-500/15 text-rose-400' : 'bg-white/5 text-slate-300 hover:bg-white/10'
-            }`}
-          >
-            <ArrowBigDown className="h-4 w-4" fill={downvoted ? 'currentColor' : 'none'} />
-            {formatCount(downvoteCount)}
-          </button>
-
-          <button
-            onClick={spread}
-            className="flex min-h-11 items-center gap-2 rounded-full bg-white/5 px-4 py-2 text-sm font-medium text-slate-200 transition hover:bg-white/10 active:scale-95"
-          >
-            {spreadCopied ? <Check className="h-4 w-4 text-emerald-400" /> : <Share2 className="h-4 w-4" />}
-            {spreadCopied ? 'Link copied' : 'Spread'}
-          </button>
-
-          {user && <AddToCollection videoId={id} />}
-
-          {user && !isOwner && (
-            <button
-              onClick={() => { setReportError(''); setReportUnavailable(false); setShowReport(true); }}
-              className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full bg-white/5 px-3 py-2 text-sm text-slate-400 transition hover:bg-white/10 hover:text-rose-400 active:scale-95"
-              title="Report video"
-            >
-              <Flag className="h-4 w-4" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Creator bar */}
-      {creator && (
-        <div className="mt-5 flex items-center gap-3 rounded-2xl border border-white/5 bg-[#14141c] p-3">
-          <button onClick={() => navigate({ name: 'creator', id: creator.id })}>
-            <Avatar profile={creator} size={48} />
-          </button>
-          <button
-            onClick={() => navigate({ name: 'creator', id: creator.id })}
-            className="min-h-11 min-w-0 flex-1 text-left"
-          >
-            <p className="truncate font-semibold">{creator.display_name}</p>
-            <p className="truncate text-xs text-slate-400">{creator.bio || 'Creator on AUPV'}</p>
-          </button>
-          {!isOwner && (
-            <button
-              onClick={toggleFollow}
-              className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold transition active:scale-95 ${
-                isFollowing
-                  ? 'bg-white/5 text-slate-200 hover:bg-white/10'
-                  : 'bg-white text-black hover:bg-slate-200'
-              }`}
-            >
-              {isFollowing ? 'Following' : 'Follow'}
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Talks */}
-      <div className="mt-6">
-        <h2 className="mb-3 flex items-center gap-2 text-lg font-bold">
-          Talks <span className="text-sm font-normal text-slate-500">({comments.length})</span>
-        </h2>
-
-        {user ? (
-          <div className="mb-5 flex gap-3">
-            {profile && <Avatar profile={profile} size={36} />}
-            <div className="flex-1">
-              <textarea
-                value={commentBody}
-                onChange={(e) => setCommentBody(e.target.value)}
-                placeholder="Add your talk..."
-                rows={2}
-                className="w-full resize-none rounded-xl border border-white/10 bg-[#14141c] px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-amber-400/50 focus:outline-none"
-              />
-              <div className="mt-2 flex justify-end">
+            {/* Resume Playback Banner */}
+            {showResumeBanner && resumedTime && (
+              <div className="absolute top-3 left-3 z-20 flex items-center gap-2 rounded-xl border border-white/10 bg-black/85 backdrop-blur-md px-3.5 py-2 text-xs text-white shadow-xl aupv-fade-up">
+                <span>Resumed from {formatDuration(resumedTime)}</span>
                 <button
-                  onClick={postComment}
-                  disabled={posting || !commentBody.trim()}
-                  className="flex min-h-11 items-center gap-2 rounded-lg bg-gradient-to-r from-amber-400 to-pink-500 px-4 py-2 text-sm font-semibold text-black transition disabled:opacity-40 active:scale-95"
+                  onClick={handleRestartVideo}
+                  className="flex items-center gap-1 font-semibold text-amber-400 hover:underline ml-1"
                 >
-                  <Send className="h-4 w-4" /> Post
+                  <RotateCcw className="h-3 w-3" /> Start over
+                </button>
+                <button
+                  onClick={() => setShowResumeBanner(false)}
+                  className="text-slate-400 hover:text-white ml-2"
+                  aria-label="Dismiss banner"
+                >
+                  <X className="h-3.5 w-3.5" />
                 </button>
               </div>
-            </div>
-          </div>
-        ) : (
-          <div className="mb-5 rounded-xl border border-white/5 bg-[#14141c] p-4 text-sm text-slate-400">
-            <button onClick={() => navigate({ name: 'login' })} className="inline-flex min-h-11 min-w-11 items-center text-amber-400 hover:underline">
-              Sign in
-            </button>{' '}
-            to join the conversation.
-          </div>
-        )}
+            )}
 
-        <div className="space-y-3">
-          {comments.length === 0 && (
-            <p className="py-6 text-center text-sm text-slate-500">No talks yet. Start the conversation.</p>
-          )}
-          {comments.map((c) => (
-            <div key={c.id} className="flex gap-3 rounded-xl border border-white/5 bg-[#14141c] p-3 aupv-fade-up">
-              {c.profile && <Avatar profile={c.profile} size={36} />}
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold">{c.profile?.display_name ?? 'User'}</span>
-                  <span className="text-xs text-slate-500">{timeAgo(c.created_at)}</span>
+            {/* Autoplay Next Video Countdown Overlay */}
+            {countdown !== null && nextVideo && (
+              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/85 backdrop-blur-md p-6 text-center aupv-fade-up">
+                <p className="text-xs font-semibold uppercase tracking-wider text-amber-400">Up Next in {countdown}s</p>
+                <h3 className="mt-2 max-w-md line-clamp-2 text-base font-bold text-white sm:text-lg">
+                  {nextVideo.title}
+                </h3>
+                <p className="mt-1 text-xs text-slate-400">
+                  {nextVideo.profile?.display_name ?? 'Unknown creator'}
+                </p>
+
+                <div className="mt-5 flex items-center gap-3">
+                  <button
+                    onClick={cancelCountdown}
+                    className="flex min-h-11 items-center gap-2 rounded-xl bg-white/10 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-white/20 active:scale-95"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={playNextNow}
+                    className="flex min-h-11 items-center gap-2 rounded-xl bg-gradient-to-r from-amber-400 to-pink-500 px-6 py-2.5 text-sm font-bold text-black transition hover:scale-[1.03] active:scale-95 shadow-lg shadow-amber-400/20"
+                  >
+                    <Play className="h-4 w-4" fill="black" /> Play Now
+                  </button>
                 </div>
-                <p className="mt-1 whitespace-pre-wrap text-sm text-slate-200 break-words">{c.body}</p>
               </div>
-              {user?.id === c.user_id && (
+            )}
+          </div>
+
+          {/* Video Metadata Header */}
+          <div>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <h1 className="text-xl font-bold leading-tight sm:text-2xl text-white">{video.title}</h1>
+              <div className="flex items-center gap-2 text-xs text-slate-400">
+                <Eye className="h-4 w-4" /> {formatCount(video.view_count)} views
+              </div>
+            </div>
+
+            {video.description && (
+              <p className="mt-2 whitespace-pre-wrap text-sm text-slate-300">{video.description}</p>
+            )}
+
+            {tags.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                {tags.map((tag) => (
+                  <span key={tag} className="rounded-full bg-white/5 px-2.5 py-0.5 text-xs text-slate-400">
+                    #{tag}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* Action Bar */}
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <button
+                onClick={toggleBoost}
+                className={`flex min-h-11 items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition active:scale-95 ${
+                  boosted
+                    ? 'bg-gradient-to-r from-amber-400 to-pink-500 text-black'
+                    : 'bg-white/5 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <Zap className={`h-4 w-4 ${popBoost ? 'aupv-pop' : ''}`} fill={boosted ? 'black' : 'none'} />
+                Boost · {formatCount(boostCount)}
+              </button>
+
+              <button
+                onClick={toggleDownvote}
+                className={`flex min-h-11 items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition active:scale-95 ${
+                  downvoted ? 'bg-rose-500/15 text-rose-400' : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                <ArrowBigDown className="h-4 w-4" fill={downvoted ? 'currentColor' : 'none'} />
+                {formatCount(downvoteCount)}
+              </button>
+
+              {/* Watch Later Action */}
+              <button
+                onClick={toggleWatchLaterAction}
+                className={`flex min-h-11 items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition active:scale-95 ${
+                  savedLater
+                    ? 'bg-amber-400/20 text-amber-400 border border-amber-400/30'
+                    : 'bg-white/5 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <Clock className="h-4 w-4" fill={savedLater ? 'currentColor' : 'none'} />
+                {savedLater ? 'Saved' : 'Watch Later'}
+              </button>
+
+              <button
+                onClick={spread}
+                className="flex min-h-11 items-center gap-2 rounded-full bg-white/5 px-4 py-2 text-sm font-medium text-slate-200 transition hover:bg-white/10 active:scale-95"
+              >
+                {spreadCopied ? <Check className="h-4 w-4 text-emerald-400" /> : <Share2 className="h-4 w-4" />}
+                {spreadCopied ? 'Link copied' : 'Spread'}
+              </button>
+
+              {user && <AddToCollection videoId={id} />}
+
+              {user && !isOwner && (
                 <button
-                  onClick={() => deleteComment(c.id)}
-                  className="flex min-h-11 min-w-11 items-center justify-center self-start text-slate-500 hover:text-rose-400"
-                  aria-label="Delete"
+                  onClick={() => { setReportError(''); setReportUnavailable(false); setShowReport(true); }}
+                  className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full bg-white/5 px-3 py-2 text-sm text-slate-400 transition hover:bg-white/10 hover:text-rose-400 active:scale-95"
+                  title="Report video"
                 >
-                  <Trash2 className="h-4 w-4" />
+                  <Flag className="h-4 w-4" />
                 </button>
               )}
             </div>
-          ))}
+          </div>
+
+          {/* Creator Bar */}
+          {creator && (
+            <div className="flex items-center gap-3 rounded-2xl border border-white/5 bg-[#14141c] p-3">
+              <button onClick={() => navigate({ name: 'creator', id: creator.id })}>
+                <Avatar profile={creator} size={48} />
+              </button>
+              <button
+                onClick={() => navigate({ name: 'creator', id: creator.id })}
+                className="min-h-11 min-w-0 flex-1 text-left"
+              >
+                <p className="truncate font-semibold">{creator.display_name}</p>
+                <p className="truncate text-xs text-slate-400">{creator.bio || 'Creator on AUPV'}</p>
+              </button>
+              {!isOwner && (
+                <button
+                  onClick={toggleFollow}
+                  className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold transition active:scale-95 ${
+                    isFollowing
+                      ? 'bg-white/5 text-slate-200 hover:bg-white/10'
+                      : 'bg-white text-black hover:bg-slate-200'
+                  }`}
+                >
+                  {isFollowing ? 'Following' : 'Follow'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Mobile Recommendations (shown between Creator and Talks on small screens) */}
+          <div className="block lg:hidden rounded-2xl border border-white/5 bg-[#14141c] p-4">
+            <div className="flex items-center justify-between pb-3">
+              <h3 className="font-bold text-white text-sm sm:text-base">Up Next</h3>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-slate-400">Autoplay</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoplay}
+                  onClick={toggleAutoplay}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors ${
+                    autoplay ? 'bg-amber-400' : 'bg-white/20'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-black transition-transform mt-0.5 ml-0.5 ${
+                      autoplay ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+            {recsLoading ? (
+              <div className="space-y-2">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <CompactVideoCardSkeleton key={i} />
+                ))}
+              </div>
+            ) : recommendations.length === 0 ? (
+              <p className="py-4 text-center text-xs text-slate-500">No recommended videos yet.</p>
+            ) : (
+              <div className="space-y-2">
+                {recommendations.slice(0, 4).map((rec) => (
+                  <CompactVideoCard key={rec.id} video={rec} />
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Talks (Comments) */}
+          <div className="pt-2">
+            <h2 className="mb-3 flex items-center gap-2 text-lg font-bold">
+              Talks <span className="text-sm font-normal text-slate-500">({comments.length})</span>
+            </h2>
+
+            {user ? (
+              <div className="mb-5 flex gap-3">
+                {profile && <Avatar profile={profile} size={36} />}
+                <div className="flex-1">
+                  <textarea
+                    value={commentBody}
+                    onChange={(e) => setCommentBody(e.target.value)}
+                    placeholder="Add your talk..."
+                    rows={2}
+                    className="w-full resize-none rounded-xl border border-white/10 bg-[#14141c] px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-amber-400/50 focus:outline-none"
+                  />
+                  <div className="mt-2 flex justify-end">
+                    <button
+                      onClick={postComment}
+                      disabled={posting || !commentBody.trim()}
+                      className="flex min-h-11 items-center gap-2 rounded-lg bg-gradient-to-r from-amber-400 to-pink-500 px-4 py-2 text-sm font-semibold text-black transition disabled:opacity-40 active:scale-95"
+                    >
+                      <Send className="h-4 w-4" /> Post
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="mb-5 rounded-xl border border-white/5 bg-[#14141c] p-4 text-sm text-slate-400">
+                <button onClick={() => navigate({ name: 'login' })} className="inline-flex min-h-11 min-w-11 items-center text-amber-400 hover:underline">
+                  Sign in
+                </button>{' '}
+                to join the conversation.
+              </div>
+            )}
+
+            <div className="space-y-3">
+              {comments.length === 0 && (
+                <p className="py-6 text-center text-sm text-slate-500">No talks yet. Start the conversation.</p>
+              )}
+              {comments.map((c) => (
+                <div key={c.id} className="flex gap-3 rounded-xl border border-white/5 bg-[#14141c] p-3 aupv-fade-up">
+                  {c.profile && <Avatar profile={c.profile} size={36} />}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold">{c.profile?.display_name ?? 'User'}</span>
+                      <span className="text-xs text-slate-500">{timeAgo(c.created_at)}</span>
+                    </div>
+                    <p className="mt-1 whitespace-pre-wrap text-sm text-slate-200 break-words">{c.body}</p>
+                  </div>
+                  {user?.id === c.user_id && (
+                    <button
+                      onClick={() => deleteComment(c.id)}
+                      className="flex min-h-11 min-w-11 items-center justify-center self-start text-slate-500 hover:text-rose-400"
+                      aria-label="Delete"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Sidebar Column (Desktop "Up Next" Recommendations & Autoplay) */}
+        <div className="hidden lg:block lg:col-span-4 space-y-4">
+          <div className="rounded-2xl border border-white/5 bg-[#14141c] p-4 sticky top-20">
+            <div className="flex items-center justify-between pb-3 border-b border-white/5">
+              <h3 className="font-bold text-white text-base">Up Next</h3>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-slate-400">Autoplay</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoplay}
+                  onClick={toggleAutoplay}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors ${
+                    autoplay ? 'bg-amber-400' : 'bg-white/20'
+                  }`}
+                  aria-label="Toggle autoplay"
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-black transition-transform mt-0.5 ml-0.5 ${
+                      autoplay ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3 space-y-2 max-h-[calc(100vh-140px)] overflow-y-auto pr-1">
+              {recsLoading ? (
+                Array.from({ length: 6 }).map((_, i) => (
+                  <CompactVideoCardSkeleton key={i} />
+                ))
+              ) : recommendations.length === 0 ? (
+                <p className="py-8 text-center text-xs text-slate-500">No recommendations available.</p>
+              ) : (
+                recommendations.map((rec) => (
+                  <CompactVideoCard key={rec.id} video={rec} />
+                ))
+              )}
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Report modal */}
+      {/* Report Modal */}
       {showReport && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"

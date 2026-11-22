@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { Search, SlidersHorizontal, X } from 'lucide-react';
 import { supabase, type VideoWithProfile } from '@/lib/supabase';
 import { VideoCard, VideoCardSkeleton } from '@/components/VideoCard';
@@ -6,16 +6,21 @@ import { navigate } from '@/lib/router';
 
 type SortOption = 'relevance' | 'newest' | 'popular';
 type FilterType = 'all' | 'quickclips' | 'videos';
+const PAGE_SIZE = 12;
 
 export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
   const [query, setQuery] = useState(initialQuery);
   const [inputValue, setInputValue] = useState(initialQuery);
   const [results, setResults] = useState<VideoWithProfile[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [sort, setSort] = useState<SortOption>('relevance');
   const [filter, setFilter] = useState<FilterType>('all');
   const [showFilters, setShowFilters] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const loadingRef = useRef(false);
 
   useEffect(() => {
     setQuery(initialQuery);
@@ -25,10 +30,13 @@ export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
   useEffect(() => {
     if (!query.trim()) {
       setResults([]);
+      setHasMore(false);
       return;
     }
     let active = true;
     setLoading(true);
+    setLoadingMore(false);
+    loadingRef.current = true;
 
     (async () => {
       let q = supabase
@@ -43,17 +51,84 @@ export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
       else if (sort === 'popular') q = q.order('view_count', { ascending: false });
       else q = q.order('boost_count', { ascending: false });
 
-      q = q.limit(40);
+      q = q.range(0, PAGE_SIZE - 1);
 
       const { data } = await q;
       if (active) {
-        setResults((data as unknown as VideoWithProfile[]) ?? []);
+        const batch = (data as unknown as VideoWithProfile[]) ?? [];
+        setResults(batch);
+        setHasMore(batch.length >= PAGE_SIZE);
         setLoading(false);
+        loadingRef.current = false;
       }
     })();
 
-    return () => { active = false; };
+    return () => {
+      active = false;
+      loadingRef.current = false;
+    };
   }, [query, sort, filter]);
+
+  const loadMore = useCallback(async () => {
+    if (loadingRef.current || !hasMore || loading || !query.trim()) return;
+    loadingRef.current = true;
+    setLoadingMore(true);
+
+    try {
+      const offset = results.length;
+      let q = supabase
+        .from('videos')
+        .select('*, profile:aupv_video_profile(id, display_name, bio, avatar_url, created_at)')
+        .or(`title.ilike.%${query}%,description.ilike.%${query}%`);
+
+      if (filter === 'quickclips') q = q.eq('is_quickclip', true);
+      if (filter === 'videos') q = q.eq('is_quickclip', false);
+
+      if (sort === 'newest') q = q.order('created_at', { ascending: false });
+      else if (sort === 'popular') q = q.order('view_count', { ascending: false });
+      else q = q.order('boost_count', { ascending: false });
+
+      q = q.range(offset, offset + PAGE_SIZE - 1);
+
+      const { data, error } = await q;
+      if (error || !data) {
+        setHasMore(false);
+      } else {
+        const newBatch = (data as unknown as VideoWithProfile[]) ?? [];
+        if (newBatch.length < PAGE_SIZE) {
+          setHasMore(false);
+        }
+        setResults((prev) => {
+          const existing = new Set(prev.map((v) => v.id));
+          const fresh = newBatch.filter((v) => !existing.has(v.id));
+          return [...prev, ...fresh];
+        });
+      }
+    } catch {
+      setHasMore(false);
+    } finally {
+      setLoadingMore(false);
+      loadingRef.current = false;
+    }
+  }, [hasMore, loading, query, filter, sort, results.length]);
+
+  // Observer for search infinite scroll
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || !hasMore || loading || loadingMore) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          void loadMore();
+        }
+      },
+      { rootMargin: '350px' }
+    );
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMore, loading, loadingMore, loadMore]);
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -78,7 +153,10 @@ export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
           {inputValue && (
             <button
               type="button"
-              onClick={() => { setInputValue(''); inputRef.current?.focus(); }}
+              onClick={() => {
+                setInputValue('');
+                inputRef.current?.focus();
+              }}
               className="absolute right-2 top-1/2 -translate-y-1/2 flex min-h-8 min-w-8 items-center justify-center text-slate-400 hover:text-white"
               aria-label="Clear search input"
             >
@@ -95,7 +173,12 @@ export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
         <button
           type="button"
           onClick={() => setShowFilters((s) => !s)}
-          className={`rounded-xl border px-3 py-2.5 text-sm transition ${showFilters ? 'border-amber-400/50 bg-amber-400/10 text-amber-400' : 'border-white/10 bg-[#14141c] text-slate-300 hover:bg-white/5'}`}
+          className={`rounded-xl border px-3 py-2.5 text-sm transition ${
+            showFilters
+              ? 'border-amber-400/50 bg-amber-400/10 text-amber-400'
+              : 'border-white/10 bg-[#14141c] text-slate-300 hover:bg-white/5'
+          }`}
+          aria-label="Filter search results"
         >
           <SlidersHorizontal className="h-4 w-4" />
         </button>
@@ -110,7 +193,11 @@ export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
               <button
                 key={f}
                 onClick={() => setFilter(f)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${filter === f ? 'bg-amber-400/20 text-amber-400' : 'bg-white/5 text-slate-300 hover:bg-white/10'}`}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                  filter === f
+                    ? 'bg-amber-400/20 text-amber-400'
+                    : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                }`}
               >
                 {f === 'all' ? 'All' : f === 'videos' ? 'Videos' : 'QuickClips'}
               </button>
@@ -122,7 +209,11 @@ export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
               <button
                 key={s}
                 onClick={() => setSort(s)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${sort === s ? 'bg-amber-400/20 text-amber-400' : 'bg-white/5 text-slate-300 hover:bg-white/10'}`}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                  sort === s
+                    ? 'bg-amber-400/20 text-amber-400'
+                    : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                }`}
               >
                 {s.charAt(0).toUpperCase() + s.slice(1)}
               </button>
@@ -139,7 +230,9 @@ export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
         </div>
       ) : loading ? (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {Array.from({ length: 8 }).map((_, i) => <VideoCardSkeleton key={i} />)}
+          {Array.from({ length: 8 }).map((_, i) => (
+            <VideoCardSkeleton key={i} />
+          ))}
         </div>
       ) : results.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-24 text-center">
@@ -149,10 +242,33 @@ export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
         </div>
       ) : (
         <>
-          <p className="mb-4 text-sm text-slate-400">{results.length} result{results.length !== 1 ? 's' : ''} for "{query}"</p>
+          <p className="mb-4 text-sm text-slate-400">
+            {results.length} result{results.length !== 1 ? 's' : ''} for "{query}"
+          </p>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {results.map((v) => <VideoCard key={v.id} video={v} />)}
+            {results.map((v) => (
+              <VideoCard key={v.id} video={v} />
+            ))}
           </div>
+
+          {/* Loading More Indicator */}
+          {loadingMore && (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 mt-4">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <VideoCardSkeleton key={`search-more-${i}`} />
+              ))}
+            </div>
+          )}
+
+          {/* Infinite Scroll Sentinel */}
+          {hasMore && <div ref={sentinelRef} className="h-12 w-full" />}
+
+          {/* End of results message */}
+          {!hasMore && results.length > 0 && (
+            <div className="py-12 text-center text-xs text-slate-500">
+              End of search results
+            </div>
+          )}
         </>
       )}
     </div>

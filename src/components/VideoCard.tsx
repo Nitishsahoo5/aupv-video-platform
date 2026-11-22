@@ -1,14 +1,63 @@
+import { useState, useEffect } from 'react';
 import { SecureVideo } from '@/components/SecureVideo';
-import { Zap, Eye, Play } from 'lucide-react';
+import { Zap, Eye, Play, Clock, Check } from 'lucide-react';
 import { navigate } from '@/lib/router';
 import { Avatar, formatCount, formatDuration } from '@/lib/ui';
 import type { VideoWithProfile } from '@/lib/supabase';
+import { useAuth } from '@/lib/auth';
+import { isWatchLater, toggleWatchLater } from '@/lib/watchLater';
 
 export function VideoCard({ video }: { video: VideoWithProfile }) {
+  const { user } = useAuth();
+  const [savedLater, setSavedLater] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void isWatchLater(video.id, user).then((saved) => {
+      if (active) setSavedLater(saved);
+    });
+
+    const handleWatchLaterChange = (e: Event) => {
+      const customEvent = e as CustomEvent<{ videoId: string; saved: boolean }>;
+      if (customEvent.detail && customEvent.detail.videoId === video.id) {
+        setSavedLater(customEvent.detail.saved);
+      }
+    };
+
+    window.addEventListener('aupv_watch_later_change', handleWatchLaterChange);
+    return () => {
+      active = false;
+      window.removeEventListener('aupv_watch_later_change', handleWatchLaterChange);
+    };
+  }, [video.id, user]);
+
+  const handleWatchLater = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const nextState = await toggleWatchLater(video.id, user);
+    setSavedLater(nextState);
+    if (nextState) {
+      setJustSaved(true);
+      setTimeout(() => setJustSaved(false), 1500);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      navigate({ name: 'watch', id: video.id });
+    }
+  };
+
   return (
-    <button
+    <div
+      role="link"
+      tabIndex={0}
       onClick={() => navigate({ name: 'watch', id: video.id })}
-      className="group flex flex-col text-left rounded-2xl overflow-hidden bg-[#14141c] border border-white/5 hover:border-white/15 transition-all hover:-translate-y-0.5 hover:shadow-2xl hover:shadow-black/40"
+      onKeyDown={handleKeyDown}
+      className="group flex flex-col text-left rounded-2xl overflow-hidden bg-[#14141c] border border-white/5 hover:border-white/15 transition-all hover:-translate-y-0.5 hover:shadow-2xl hover:shadow-black/40 cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-400/50"
+      aria-label={`Watch ${video.title}`}
     >
       <div className="relative aspect-video bg-black overflow-hidden">
         <SecureVideo
@@ -30,6 +79,26 @@ export function VideoCard({ video }: { video: VideoWithProfile }) {
             <Play className="h-5 w-5 text-white" fill="white" />
           </div>
         </div>
+
+        {/* Quick Watch Later button */}
+        <button
+          type="button"
+          onClick={handleWatchLater}
+          title={savedLater ? 'Remove from Watch Later' : 'Watch Later'}
+          aria-label={savedLater ? 'Remove from Watch Later' : 'Watch Later'}
+          className={`absolute top-2 right-2 z-10 flex min-h-8 min-w-8 items-center justify-center rounded-lg backdrop-blur-md transition-all ${
+            savedLater
+              ? 'bg-amber-400 text-black shadow-lg shadow-amber-400/20'
+              : 'bg-black/70 text-white hover:bg-amber-400 hover:text-black opacity-90 sm:opacity-0 sm:group-hover:opacity-100'
+          }`}
+        >
+          {justSaved ? (
+            <Check className="h-4 w-4" />
+          ) : (
+            <Clock className="h-4 w-4" fill={savedLater ? 'currentColor' : 'none'} />
+          )}
+        </button>
+
         {video.is_quickclip && (
           <span className="absolute top-2 left-2 rounded-md bg-amber-400 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-black">
             QuickClip
@@ -44,10 +113,10 @@ export function VideoCard({ video }: { video: VideoWithProfile }) {
 
       <div className="flex gap-3 p-3">
         {video.profile && (
-          <Avatar profile={video.profile} size={36} className="mt-0.5" />
+          <Avatar profile={video.profile} size={36} className="mt-0.5 shrink-0" />
         )}
         <div className="min-w-0 flex-1">
-          <h3 className="line-clamp-2 text-sm font-semibold leading-snug text-white">
+          <h3 className="line-clamp-2 text-sm font-semibold leading-snug text-white group-hover:text-amber-400 transition-colors">
             {video.title}
           </h3>
           <p className="mt-1 truncate text-xs text-slate-400">
@@ -63,7 +132,7 @@ export function VideoCard({ video }: { video: VideoWithProfile }) {
           </div>
         </div>
       </div>
-    </button>
+    </div>
   );
 }
 
