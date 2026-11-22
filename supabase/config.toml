@@ -1,0 +1,10 @@
+[functions.seed-demo]
+# SECURITY: JWT verification is required.
+# The function additionally checks the x-seed-secret header (SEED_SECRET env var).
+# To invoke locally: supabase functions serve seed-demo --env-file .env.local
+# To invoke in production: POST with Authorization: Bearer <service-role-jwt>
+#   and header x-seed-secret: <SEED_SECRET value from Dashboard secrets>
+verify_jwt = true
+
+[functions.video-storage-cleanup]
+verify_jwt = true
