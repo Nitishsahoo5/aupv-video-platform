@@ -181,4 +181,54 @@ describe('Real PostgreSQL Integration Test: Migration 019 Storage Limits & Secur
       await db.query(`RESET "request.jwt.claims";`);
     }
   });
+
+  it('applies Migration 020 to isolate anon role reads and revoke anon RPC executes while preserving compatibility', async () => {
+    const mig020 = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/20261205120000_aupv_security_hardening_grants.sql'),
+      'utf8'
+    );
+    await db.exec(mig020);
+
+    const verify020 = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/verify_production_020.sql'),
+      'utf8'
+    );
+    const vRes = await db.query<Record<string, boolean>>(verify020);
+    const row = vRes.rows[0];
+    expect(row.migration_history_020_complete).toBe(true);
+    expect(row.anon_table_select_revoked).toBe(true);
+    expect(row.anon_role_column_denied).toBe(true);
+    expect(row.anon_public_profile_columns_allowed).toBe(true);
+    expect(row.auth_profile_role_preserved).toBe(true);
+    expect(row.cancel_upload_anon_revoked).toBe(true);
+    expect(row.is_staff_anon_revoked).toBe(true);
+    expect(row.increment_view_count_anon_revoked).toBe(true);
+
+    try {
+      await db.query(`GRANT USAGE ON SCHEMA public TO anon, authenticated;`);
+      await db.query(`SET role = 'anon';`);
+
+      // Explicit non-role columns still readable
+      const pubProf = await db.query<{ display_name: string }>(
+        `SELECT display_name FROM public.profiles WHERE id = '${ownerId}';`
+      );
+      expect(pubProf.rows).toHaveLength(1);
+
+      // Relationship helper still works for anon and returns NULL role
+      const rel = await db.query<{ display_name: string; role: string | null }>(
+        `SELECT p.display_name, p.role FROM public.videos v, LATERAL public.aupv_video_profile(v) p LIMIT 1;`
+      );
+      expect(rel.rows).toHaveLength(1);
+      expect(rel.rows[0].role).toBeNull();
+
+      // Wildcard / role column & revoked RPCs fail for anon
+      await expect(db.query(`SELECT * FROM public.profiles LIMIT 1;`)).rejects.toThrow();
+      await expect(db.query(`SELECT role FROM public.profiles LIMIT 1;`)).rejects.toThrow();
+      await expect(db.query(`SELECT public.aupv_cancel_upload('${ownerId}/x.mp4');`)).rejects.toThrow();
+      await expect(db.query(`SELECT public.aupv_is_staff();`)).rejects.toThrow();
+      await expect(db.query(`SELECT public.increment_view_count(gen_random_uuid());`)).rejects.toThrow();
+    } finally {
+      await db.query(`RESET role;`);
+    }
+  });
 });

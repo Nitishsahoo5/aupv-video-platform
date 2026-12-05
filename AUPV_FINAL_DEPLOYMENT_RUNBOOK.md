@@ -262,6 +262,51 @@ npm run build
 npx wrangler deploy
 ```
 
+### Follow-Up Security Hardening Rollout (Migration 020 + Cloudflare `_headers` + `CreatorPage`)
+
+1. **Stage, Commit & Push Follow-Up Security Fixes:**
+   ```bash
+   git add \
+     public/_headers \
+     src/pages/CreatorPage.tsx \
+     src/test/migration019Security.test.ts \
+     src/test/securityHardening.test.tsx \
+     supabase/migrations/20261205120000_aupv_security_hardening_grants.sql \
+     supabase/production_schema_020.sql \
+     supabase/verify_production_020.sql \
+     AUPV_FINAL_DEPLOYMENT_RUNBOOK.md
+   git commit -m "security: enforce Cloudflare CSP/headers, CreatorPage column scoping, and Migration 020 role/RPC grants"
+   git push origin main
+   ```
+
+2. **Build & Deploy Cloudflare Worker (Applies `dist/_headers`):**
+   ```bash
+   npm run build
+   npx wrangler deploy
+   curl.exe -sI https://aupv-video-platform.nitishkrishna58.workers.dev/
+   ```
+   Verify response includes `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, and `Strict-Transport-Security`.
+
+3. **Apply & Verify Migration `020` (`rjxaxnfxgmvmlqjaxalw`):**
+   ```bash
+   npx --yes supabase db query --remote=rjxaxnfxgmvmlqjaxalw --yes -f supabase/production_schema_020.sql
+   npx --yes supabase db query --remote=rjxaxnfxgmvmlqjaxalw --read-only --output-format json -f supabase/verify_production_020.sql
+   ```
+   Confirm all **11** columns in `verify_production_020.sql` return `true` (and `cleanup_still_paused: true`).
+
+4. **Migration `020` Rollback SQL (If Needed):**
+   ```sql
+   BEGIN;
+   GRANT SELECT ON public.profiles TO anon;
+   GRANT EXECUTE ON FUNCTION public.aupv_cancel_upload(text) TO anon;
+   GRANT EXECUTE ON FUNCTION public.aupv_is_staff() TO anon;
+   GRANT EXECUTE ON FUNCTION public.increment_view_count(uuid) TO anon;
+   GRANT EXECUTE ON FUNCTION public.increment_view_count(uuid, text) TO anon;
+   DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261205120000';
+   NOTIFY pgrst, 'reload schema';
+   COMMIT;
+   ```
+
 ---
 
 ## 9. Rollback & Disaster Recovery Procedures

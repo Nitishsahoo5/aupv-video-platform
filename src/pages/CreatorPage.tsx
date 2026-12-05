@@ -18,7 +18,11 @@ export function CreatorPage({ id }: { id: string }) {
     let active = true;
     setLoading(true);
     (async () => {
-      const { data: prof } = await supabase.from('profiles').select('*').eq('id', id).maybeSingle();
+      const { data: prof } = await supabase
+        .from('profiles')
+        .select('id, display_name, bio, avatar_url, created_at')
+        .eq('id', id)
+        .maybeSingle();
       if (!active) return;
       if (!prof) {
         setError('Creator not found.');
