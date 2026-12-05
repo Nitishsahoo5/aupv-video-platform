@@ -104,12 +104,17 @@ export async function getWatchProgress(
     try {
       const { data, error } = await supabase
         .from('watch_history')
-        .select('progress_sec')
+        .select('progress_sec, video:videos(duration_sec)')
         .eq('user_id', user.id)
         .eq('video_id', videoId)
         .maybeSingle();
 
       if (!error && data && typeof data.progress_sec === 'number' && data.progress_sec >= 5) {
+        const videoData = (data as unknown as { video?: { duration_sec?: number } | null }).video;
+        const duration = videoData?.duration_sec || 0;
+        if (duration > 0 && data.progress_sec >= duration - 10) {
+          return null;
+        }
         return data.progress_sec;
       }
     } catch {
@@ -143,7 +148,19 @@ export async function getContinueWatchingList(
         .limit(10);
 
       if (data && Array.isArray(data)) {
-        for (const row of data as any[]) {
+        interface HistoryRow {
+          video_id: string;
+          progress_sec: number;
+          watched_at?: string;
+          video?: {
+            id?: string;
+            title?: string;
+            thumbnail_url?: string;
+            duration_sec?: number;
+            profile?: { display_name?: string } | null;
+          } | null;
+        }
+        for (const row of data as unknown as HistoryRow[]) {
           if (!row.video_id || !row.progress_sec || row.progress_sec < 5) continue;
           const v = row.video;
           const duration = v?.duration_sec || 0;

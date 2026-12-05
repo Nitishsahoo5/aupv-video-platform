@@ -5,7 +5,6 @@ import { isWatchLater, toggleWatchLater } from '@/lib/watchLater';
 import { CompactVideoCard } from '@/components/CompactVideoCard';
 import { VideoCard } from '@/components/VideoCard';
 import { FeedPage } from '@/pages/FeedPage';
-import { WatchPage } from '@/pages/WatchPage';
 import type { VideoWithProfile } from '@/lib/supabase';
 
 // Hoisted mocks

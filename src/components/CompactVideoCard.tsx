@@ -1,26 +1,60 @@
+import { useEffect, useRef, useState } from 'react';
 import { SecureVideo } from '@/components/SecureVideo';
+import { SecureThumbnail } from '@/components/SecureThumbnail';
 import { navigate } from '@/lib/router';
 import { formatCount, formatDuration, timeAgo } from '@/lib/ui';
 import type { VideoWithProfile } from '@/lib/supabase';
 import { Play } from 'lucide-react';
 
 export function CompactVideoCard({ video }: { video: VideoWithProfile }) {
+  const [inView, setInView] = useState(() => typeof IntersectionObserver === 'undefined');
+  const cardRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (inView || video.thumbnail_url || typeof IntersectionObserver === 'undefined') return;
+    const node = cardRef.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setInView(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '200px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [inView, video.thumbnail_url]);
+
   return (
     <button
+      ref={cardRef}
       onClick={() => navigate({ name: 'watch', id: video.id })}
       className="group flex w-full text-left gap-3 rounded-xl p-1.5 transition-all hover:bg-white/5 active:scale-[0.99]"
       aria-label={`Watch ${video.title}`}
     >
       {/* 16:9 Thumbnail preview */}
       <div className="relative aspect-video w-36 sm:w-40 shrink-0 overflow-hidden rounded-lg bg-black">
-        <SecureVideo
-          src={video.video_url}
-          muted
-          loop
-          playsInline
-          preload="metadata"
-          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-        />
+        {video.thumbnail_url ? (
+          <SecureThumbnail
+            src={video.thumbnail_url}
+            alt={video.title}
+            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+            fallback={<div className="h-full w-full bg-slate-900" />}
+          />
+        ) : inView ? (
+          <SecureVideo
+            src={video.video_url}
+            muted
+            loop
+            playsInline
+            preload="metadata"
+            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+          />
+        ) : (
+          <div className="h-full w-full bg-slate-900" />
+        )}
         <div className="absolute inset-0 bg-black/20 opacity-0 transition-opacity group-hover:opacity-100 flex items-center justify-center">
           <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/20 backdrop-blur-sm">
             <Play className="h-4 w-4 text-white" fill="white" />

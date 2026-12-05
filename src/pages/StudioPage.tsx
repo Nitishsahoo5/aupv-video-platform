@@ -1,5 +1,6 @@
 import { storageVideoPath } from '@/lib/videoStorage';
 import { SecureVideo } from '@/components/SecureVideo';
+import { SecureThumbnail } from '@/components/SecureThumbnail';
 import { useEffect, useState } from 'react';
 import { BarChart2, Eye, Zap, Users, Video as VideoIcon, Trash2, Edit2, Check, X, Loader2, Upload } from 'lucide-react';
 import { supabase, type Video } from '@/lib/supabase';
@@ -74,6 +75,10 @@ export function StudioPage() {
 
   const saveEdit = async () => {
     if (!editing) return;
+    if (!editing.title.trim()) {
+      setSaveError('Title is required.');
+      return;
+    }
     setSaving(true);
     setSaveError(null);
     const current = videos.find((v) => v.id === editing.id);
@@ -246,13 +251,22 @@ export function StudioPage() {
                       onClick={() => navigate({ name: 'watch', id: v.id })}
                       className="shrink-0"
                     >
-                      <SecureVideo
-                        src={v.video_url}
-                        muted
-                        playsInline
-                        preload="metadata"
-                        className="h-14 w-24 rounded-lg object-cover bg-black"
-                      />
+                      {v.thumbnail_url ? (
+                        <SecureThumbnail
+                          src={v.thumbnail_url}
+                          alt={v.title}
+                          className="h-14 w-24 rounded-lg object-cover bg-black"
+                          fallback={<div className="h-14 w-24 rounded-lg bg-slate-900" />}
+                        />
+                      ) : (
+                        <SecureVideo
+                          src={v.video_url}
+                          muted
+                          playsInline
+                          preload="metadata"
+                          className="h-14 w-24 rounded-lg object-cover bg-black"
+                        />
+                      )}
                     </button>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">

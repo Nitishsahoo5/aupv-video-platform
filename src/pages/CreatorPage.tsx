@@ -36,7 +36,9 @@ export function CreatorPage({ id }: { id: string }) {
         supabase.from('follows').select('*', { count: 'exact', head: true }).eq('creator_id', id),
       ]);
       if (!active) return;
-      setVideos((vids as unknown as VideoWithProfile[]) ?? []);
+      const rawVideos = (vids as unknown as VideoWithProfile[]) ?? [];
+      const isOwnProfile = user?.id === id;
+      setVideos(isOwnProfile ? rawVideos : rawVideos.filter((v) => (v.visibility ?? 'public') === 'public'));
       setFollowers(count ?? 0);
 
       if (user) {

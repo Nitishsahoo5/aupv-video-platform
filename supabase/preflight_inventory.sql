@@ -68,8 +68,9 @@ SELECT
     WHEN t.table_name IN ('notifications', 'watch_history', 'video_reports', 'view_events') THEN 'Migration 002 (Hardening/Features)'
     WHEN t.table_name = 'aupv_storage_cleanup_jobs' THEN 'Migration 012 (Storage Cleanup Queue)'
     WHEN t.table_name = 'video_view_rate_limits' THEN 'Migration 013 (View Rate Limits)'
-    WHEN t.table_name = 'aupv_audit_logs' THEN 'Migration 014 (Admin Audit)'
+    WHEN t.table_name IN ('aupv_admin_audit', 'aupv_video_moderation') THEN 'Migration 014 (Admin Audit & Moderation)'
     WHEN t.table_name = 'aupv_storage_cleanup_history' THEN 'Migration 015 (Storage Tombstones)'
+    WHEN t.table_name = 'aupv_storage_cleanup_controls' THEN 'Migration 018 (Cleanup Pause Controls)'
     ELSE 'Other'
   END AS introduced_in,
   (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = t.table_name) AS column_count
@@ -79,7 +80,8 @@ WHERE t.table_schema = 'public'
     'profiles', 'videos', 'boosts', 'downvotes', 'comments', 'follows',
     'collections', 'collection_items', 'notifications', 'watch_history',
     'video_reports', 'view_events', 'video_view_rate_limits',
-    'aupv_storage_cleanup_jobs', 'aupv_storage_cleanup_history', 'aupv_audit_logs'
+    'aupv_admin_audit', 'aupv_video_moderation',
+    'aupv_storage_cleanup_jobs', 'aupv_storage_cleanup_history', 'aupv_storage_cleanup_controls'
   )
 ORDER BY t.table_name;
 

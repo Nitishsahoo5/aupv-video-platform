@@ -25,6 +25,7 @@ export function Header({ current }: { current: Route }) {
       <div className="mx-auto flex h-16 max-w-7xl items-center gap-3 px-4 sm:px-6">
         <button
           onClick={() => navigate({ name: 'feed' })}
+          aria-label="AUPV Home"
           className="flex min-h-11 min-w-11 shrink-0 items-center gap-2"
         >
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400 to-pink-500 shadow-lg shadow-pink-500/20">
@@ -155,6 +156,7 @@ export function Header({ current }: { current: Route }) {
           ) : (
             <button
               onClick={() => navigate({ name: 'login' })}
+              aria-label="Sign in"
               className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg border border-white/10 px-3.5 py-2 text-sm font-medium text-white transition hover:bg-white/5"
             >
               <LogIn className="h-4 w-4" />

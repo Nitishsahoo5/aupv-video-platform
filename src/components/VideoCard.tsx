@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { SecureVideo } from '@/components/SecureVideo';
+import { SecureThumbnail } from '@/components/SecureThumbnail';
 import { Zap, Eye, Play, Clock, Check } from 'lucide-react';
 import { navigate } from '@/lib/router';
 import { Avatar, formatCount, formatDuration } from '@/lib/ui';
@@ -11,6 +12,9 @@ export function VideoCard({ video }: { video: VideoWithProfile }) {
   const { user } = useAuth();
   const [savedLater, setSavedLater] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
+  const [hoverPreview, setHoverPreview] = useState(false);
+  const [inView, setInView] = useState(() => typeof IntersectionObserver === 'undefined');
+  const cardRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -32,6 +36,23 @@ export function VideoCard({ video }: { video: VideoWithProfile }) {
     };
   }, [video.id, user]);
 
+  useEffect(() => {
+    if (inView || video.thumbnail_url || typeof IntersectionObserver === 'undefined') return;
+    const node = cardRef.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setInView(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '200px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [inView, video.thumbnail_url]);
+
   const handleWatchLater = async (e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
@@ -50,29 +71,59 @@ export function VideoCard({ video }: { video: VideoWithProfile }) {
     }
   };
 
+  const hasThumb = Boolean(video.thumbnail_url);
+
   return (
     <div
+      ref={cardRef}
       role="link"
       tabIndex={0}
       onClick={() => navigate({ name: 'watch', id: video.id })}
       onKeyDown={handleKeyDown}
+      onMouseEnter={() => setHoverPreview(true)}
+      onMouseLeave={() => setHoverPreview(false)}
       className="group flex flex-col text-left rounded-2xl overflow-hidden bg-[#14141c] border border-white/5 hover:border-white/15 transition-all hover:-translate-y-0.5 hover:shadow-2xl hover:shadow-black/40 cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-400/50"
       aria-label={`Watch ${video.title}`}
     >
       <div className="relative aspect-video bg-black overflow-hidden">
-        <SecureVideo
-          src={video.video_url}
-          muted
-          loop
-          playsInline
-          preload="metadata"
-          className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-          onMouseEnter={(e) => e.currentTarget.play().catch(() => {})}
-          onMouseLeave={(e) => {
-            e.currentTarget.pause();
-            e.currentTarget.currentTime = 0;
-          }}
-        />
+        {hasThumb ? (
+          <>
+            <SecureThumbnail
+              src={video.thumbnail_url}
+              alt={video.title}
+              className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+              fallback={<div className="h-full w-full bg-slate-900" />}
+            />
+            {hoverPreview && (
+              <SecureVideo
+                src={video.video_url}
+                poster={video.thumbnail_url || undefined}
+                autoPlay
+                muted
+                loop
+                playsInline
+                preload="metadata"
+                className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+              />
+            )}
+          </>
+        ) : inView ? (
+          <SecureVideo
+            src={video.video_url}
+            muted
+            loop
+            playsInline
+            preload="metadata"
+            className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+            onMouseEnter={(e) => e.currentTarget.play().catch(() => {})}
+            onMouseLeave={(e) => {
+              e.currentTarget.pause();
+              e.currentTarget.currentTime = 0;
+            }}
+          />
+        ) : (
+          <div className="h-full w-full bg-slate-900" />
+        )}
         <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
         <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
           <div className="flex h-12 w-12 items-center justify-center rounded-full bg-white/15 backdrop-blur-md">

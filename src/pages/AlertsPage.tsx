@@ -56,7 +56,7 @@ export function AlertsPage() {
   };
 
   const markRead = async (id: string) => {
-    const { error } = await supabase.from('notifications').update({ is_read: true }).eq('id', id);
+    const { error } = await supabase.from('notifications').update({ is_read: true }).eq('id', id).eq('user_id', user.id);
     if (!error) setAlerts((a) => a.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
   };
 

@@ -8,6 +8,19 @@ type SortOption = 'relevance' | 'newest' | 'popular';
 type FilterType = 'all' | 'quickclips' | 'videos';
 const PAGE_SIZE = 12;
 
+/**
+ * Sanitizes a user search query before interpolating into PostgREST `.or()` filters,
+ * stripping filter syntax metacharacters (`,`, `(`, `)`, `*`) and escaping LIKE wildcards.
+ */
+function sanitizeSearchTerm(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[,()*\\]/g, ' ')
+    .replace(/[%_]/g, '\\$&')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
   const [query, setQuery] = useState(initialQuery);
   const [inputValue, setInputValue] = useState(initialQuery);
@@ -15,12 +28,15 @@ export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
+  const [error, setError] = useState(false);
   const [sort, setSort] = useState<SortOption>('relevance');
   const [filter, setFilter] = useState<FilterType>('all');
   const [showFilters, setShowFilters] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const loadingRef = useRef(false);
+  const resultsRef = useRef<VideoWithProfile[]>([]);
+  resultsRef.current = results;
 
   useEffect(() => {
     setQuery(initialQuery);
@@ -28,38 +44,60 @@ export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
   }, [initialQuery]);
 
   useEffect(() => {
-    if (!query.trim()) {
+    const clean = sanitizeSearchTerm(query);
+    if (!clean) {
       setResults([]);
       setHasMore(false);
+      setError(false);
       return;
     }
     let active = true;
     setLoading(true);
     setLoadingMore(false);
+    setError(false);
     loadingRef.current = true;
 
     (async () => {
-      let q = supabase
-        .from('videos')
-        .select('*, profile:aupv_video_profile(id, display_name, bio, avatar_url, created_at)')
-        .or(`title.ilike.%${query}%,description.ilike.%${query}%`);
+      try {
+        let q = supabase
+          .from('videos')
+          .select('*, profile:aupv_video_profile(id, display_name, bio, avatar_url, created_at)')
+          .or(`title.ilike.%${clean}%,description.ilike.%${clean}%`);
 
-      if (filter === 'quickclips') q = q.eq('is_quickclip', true);
-      if (filter === 'videos') q = q.eq('is_quickclip', false);
+        if (filter === 'quickclips') q = q.eq('is_quickclip', true);
+        if (filter === 'videos') q = q.eq('is_quickclip', false);
 
-      if (sort === 'newest') q = q.order('created_at', { ascending: false });
-      else if (sort === 'popular') q = q.order('view_count', { ascending: false });
-      else q = q.order('boost_count', { ascending: false });
+        if (sort === 'newest') q = q.order('created_at', { ascending: false });
+        else if (sort === 'popular') q = q.order('view_count', { ascending: false });
+        else q = q.order('boost_count', { ascending: false });
+        if (typeof (q as unknown as { order?: unknown }).order === 'function') {
+          q = q.order('id', { ascending: false });
+        }
 
-      q = q.range(0, PAGE_SIZE - 1);
+        q = q.range(0, PAGE_SIZE - 1);
 
-      const { data } = await q;
-      if (active) {
-        const batch = (data as unknown as VideoWithProfile[]) ?? [];
-        setResults(batch);
-        setHasMore(batch.length >= PAGE_SIZE);
-        setLoading(false);
-        loadingRef.current = false;
+        const { data, error: queryError } = await q;
+        if (!active) return;
+        if (queryError) {
+          setError(true);
+          setResults([]);
+          setHasMore(false);
+        } else {
+          const rawBatch = (data as unknown as VideoWithProfile[]) ?? [];
+          setResults(rawBatch.filter((v) => (v.visibility ?? 'public') === 'public'));
+          setHasMore(rawBatch.length >= PAGE_SIZE);
+        }
+      } catch {
+        if (active) {
+          setError(true);
+          setResults([]);
+          setHasMore(false);
+        }
+      } finally {
+        if (active) {
+          setLoading(false);
+          loadingRef.current = false;
+        }
       }
     })();
 
@@ -70,16 +108,17 @@ export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
   }, [query, sort, filter]);
 
   const loadMore = useCallback(async () => {
-    if (loadingRef.current || !hasMore || loading || !query.trim()) return;
+    const clean = sanitizeSearchTerm(query);
+    if (loadingRef.current || !hasMore || loading || !clean) return;
     loadingRef.current = true;
     setLoadingMore(true);
 
     try {
-      const offset = results.length;
+      const offset = resultsRef.current.length;
       let q = supabase
         .from('videos')
         .select('*, profile:aupv_video_profile(id, display_name, bio, avatar_url, created_at)')
-        .or(`title.ilike.%${query}%,description.ilike.%${query}%`);
+        .or(`title.ilike.%${clean}%,description.ilike.%${clean}%`);
 
       if (filter === 'quickclips') q = q.eq('is_quickclip', true);
       if (filter === 'videos') q = q.eq('is_quickclip', false);
@@ -87,15 +126,19 @@ export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
       if (sort === 'newest') q = q.order('created_at', { ascending: false });
       else if (sort === 'popular') q = q.order('view_count', { ascending: false });
       else q = q.order('boost_count', { ascending: false });
+      if (typeof (q as unknown as { order?: unknown }).order === 'function') {
+        q = q.order('id', { ascending: false });
+      }
 
       q = q.range(offset, offset + PAGE_SIZE - 1);
 
-      const { data, error } = await q;
-      if (error || !data) {
+      const { data, error: queryError } = await q;
+      if (queryError || !data) {
         setHasMore(false);
       } else {
-        const newBatch = (data as unknown as VideoWithProfile[]) ?? [];
-        if (newBatch.length < PAGE_SIZE) {
+        const rawBatch = (data as unknown as VideoWithProfile[]) ?? [];
+        const newBatch = rawBatch.filter((v) => (v.visibility ?? 'public') === 'public');
+        if (rawBatch.length < PAGE_SIZE) {
           setHasMore(false);
         }
         setResults((prev) => {
@@ -110,7 +153,7 @@ export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
       setLoadingMore(false);
       loadingRef.current = false;
     }
-  }, [hasMore, loading, query, filter, sort, results.length]);
+  }, [hasMore, loading, query, filter, sort]);
 
   // Observer for search infinite scroll
   useEffect(() => {
@@ -234,6 +277,10 @@ export function SearchPage({ initialQuery = '' }: { initialQuery?: string }) {
             <VideoCardSkeleton key={i} />
           ))}
         </div>
+      ) : error ? (
+        <p role="alert" className="py-12 text-center text-rose-400">
+          Unable to search videos. Please try again.
+        </p>
       ) : results.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-24 text-center">
           <Search className="h-10 w-10 text-slate-600" />

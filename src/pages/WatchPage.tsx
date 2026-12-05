@@ -14,6 +14,7 @@ type FullComment = Comment & { profile?: Profile };
 
 export function WatchPage({ id }: { id: string }) {
   const { user, profile } = useAuth();
+  const userId = user?.id ?? null;
   const [video, setVideo] = useState<Video | null>(null);
   const [creator, setCreator] = useState<Profile | null>(null);
   const [comments, setComments] = useState<FullComment[]>([]);
@@ -54,12 +55,37 @@ export function WatchPage({ id }: { id: string }) {
   // Watch progress & resume state
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const videoMetaRef = useRef<{ title?: string; thumbnail_url?: string; creator_name?: string }>({});
+  const playbackSnapshotRef = useRef<{ time: number; duration: number }>({ time: 0, duration: 0 });
   const lastSavedTime = useRef<number>(0);
+  const resumedTimeRef = useRef<number | null>(null);
+  const appliedResumeRef = useRef<boolean>(false);
   const [resumedTime, setResumedTime] = useState<number | null>(null);
   const [showResumeBanner, setShowResumeBanner] = useState(false);
 
+  const [isDesktop, setIsDesktop] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true;
+    return window.matchMedia('(min-width: 1024px)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
   const boostBusy = useRef(false);
   const downvoteBusy = useRef(false);
+
+  const cancelCountdown = useCallback(() => {
+    if (countdownIntervalRef.current) {
+      clearInterval(countdownIntervalRef.current);
+      countdownIntervalRef.current = null;
+    }
+    setCountdown(null);
+  }, []);
 
   // Toggle autoplay preference
   const toggleAutoplay = () => {
@@ -75,24 +101,17 @@ export function WatchPage({ id }: { id: string }) {
     }
   };
 
-  const cancelCountdown = useCallback(() => {
-    if (countdownIntervalRef.current) {
-      clearInterval(countdownIntervalRef.current);
-      countdownIntervalRef.current = null;
-    }
-    setCountdown(null);
-  }, []);
-
   const recordProgress = useCallback(
     (time: number, duration: number) => {
       if (!id || time <= 0) return;
-      void saveWatchProgress(id, time, duration, user, videoMetaRef.current);
+      void saveWatchProgress(id, time, duration, userId ? { id: userId } : null, videoMetaRef.current);
     },
-    [id, user]
+    [id, userId]
   );
 
   useEffect(() => {
     let active = true;
+    const authUser = userId ? { id: userId } : null;
     setLoading(true);
     setError(null);
     setBoosted(false);
@@ -101,13 +120,21 @@ export function WatchPage({ id }: { id: string }) {
     setSavedLater(false);
     setResumedTime(null);
     setShowResumeBanner(false);
+    lastSavedTime.current = 0;
+    playbackSnapshotRef.current = { time: 0, duration: 0 };
+    resumedTimeRef.current = null;
+    appliedResumeRef.current = false;
+    videoMetaRef.current = {};
     cancelCountdown();
 
+    const metaSnapshot = videoMetaRef.current;
+
     (async () => {
-      // ── 1. Check Watch Later status ─────────────────────────────────────────
-      void isWatchLater(id, user).then((saved) => {
+      // ── 1. Check Watch Later & Resume Progress in parallel with main video ─
+      const watchLaterPromise = isWatchLater(id, authUser).then((saved) => {
         if (active) setSavedLater(saved);
       });
+      const resumePromise = getWatchProgress(id, authUser).catch(() => null);
 
       // ── 2. Load video ──────────────────────────────────────────────────────
       const { data: v, error: ve } = await supabase
@@ -127,106 +154,117 @@ export function WatchPage({ id }: { id: string }) {
       setVideo(vid);
       setBoostCount(vid.boost_count);
       setDownvoteCount(vid.downvote_count);
-      videoMetaRef.current.title = vid.title;
-      videoMetaRef.current.thumbnail_url = vid.thumbnail_url;
+      metaSnapshot.title = vid.title;
+      metaSnapshot.thumbnail_url = vid.thumbnail_url;
+      // Render player immediately while secondary metadata loads in parallel
+      setLoading(false);
 
-      // ── 3. Load creator profile ────────────────────────────────────────────
-      const { data: prof } = await supabase
-        .from('profiles')
-        .select('id, display_name, bio, avatar_url, created_at')
-        .eq('id', vid.user_id)
-        .maybeSingle();
+      // ── 3-8. Run all secondary queries concurrently ────────────────────────
+      const loadCreator = async () => {
+        const { data: prof } = await supabase
+          .from('profiles')
+          .select('id, display_name, bio, avatar_url, created_at')
+          .eq('id', vid.user_id)
+          .maybeSingle();
+        if (active && prof) {
+          setCreator(prof as Profile);
+          metaSnapshot.creator_name = (prof as Profile).display_name;
+        }
+      };
 
-      if (active && prof) {
-        setCreator(prof as Profile);
-        videoMetaRef.current.creator_name = (prof as Profile).display_name;
-      }
+      const countView = async () => {
+        if (authUser) await supabase.rpc('increment_view_count', { p_video_id: id });
+      };
 
-      // ── 4. Increment view count ────────────────────────────────────────────
-      if (user) await supabase.rpc('increment_view_count', { p_video_id: id });
-
-      // ── 5. Per-user state (boost / downvote / follow) ──────────────────────
-      if (user) {
+      const loadUserReactions = async () => {
+        if (!authUser) return;
         const [{ data: b }, { data: d }, { data: f }] = await Promise.all([
-          supabase.from('boosts').select('id').eq('video_id', id).eq('user_id', user.id).maybeSingle(),
-          supabase.from('downvotes').select('id').eq('video_id', id).eq('user_id', user.id).maybeSingle(),
-          supabase.from('follows').select('id').eq('follower_id', user.id).eq('creator_id', vid.user_id).maybeSingle(),
+          supabase.from('boosts').select('id').eq('video_id', id).eq('user_id', authUser.id).maybeSingle(),
+          supabase.from('downvotes').select('id').eq('video_id', id).eq('user_id', authUser.id).maybeSingle(),
+          supabase.from('follows').select('id').eq('follower_id', authUser.id).eq('creator_id', vid.user_id).maybeSingle(),
         ]);
         if (active) {
           setBoosted(!!b);
           setDownvoted(!!d);
           setIsFollowing(!!f);
         }
-      }
+      };
 
-      // ── 6. Load comments ───────────────────────────────────────────────────
-      const { data: cs } = await supabase
-        .from('comments')
-        .select('*, profile:aupv_comment_profile(id, display_name, bio, avatar_url, created_at)')
-        .eq('video_id', id)
-        .order('created_at', { ascending: false })
-        .limit(100);
+      const loadComments = async () => {
+        const { data: cs } = await supabase
+          .from('comments')
+          .select('*, profile:aupv_comment_profile(id, display_name, bio, avatar_url, created_at)')
+          .eq('video_id', id)
+          .order('created_at', { ascending: false })
+          .limit(100);
+        if (active) setComments((cs as unknown as FullComment[]) ?? []);
+      };
 
-      if (active) setComments((cs as unknown as FullComment[]) ?? []);
+      const loadRecommendations = async () => {
+        setRecsLoading(true);
+        try {
+          let recQuery = supabase
+            .from('videos')
+            .select('*, profile:aupv_video_profile(id, display_name, bio, avatar_url, created_at)') as unknown as Record<string, unknown>;
+          if (typeof recQuery.neq === 'function') {
+            recQuery = (recQuery.neq as (col: string, val: string) => Record<string, unknown>)('id', id);
+          }
+          if (typeof recQuery.eq === 'function') {
+            recQuery = (recQuery.eq as (col: string, val: boolean) => Record<string, unknown>)('is_quickclip', false);
+          }
+          if (typeof recQuery.limit === 'function') {
+            recQuery = (recQuery.limit as (count: number) => Record<string, unknown>)(20);
+          }
+          const { data: recData } = await (recQuery as unknown as PromiseLike<{ data: unknown }>);
 
-      // ── 7. Load & rank recommendations ────────────────────────────────────
-      setRecsLoading(true);
-      try {
-        let recQuery: any = supabase
-          .from('videos')
-          .select('*, profile:aupv_video_profile(id, display_name, bio, avatar_url, created_at)');
-        if (typeof recQuery.neq === 'function') {
-          recQuery = recQuery.neq('id', id);
+          if (active && recData && Array.isArray(recData)) {
+            const currentTags = Array.isArray((vid as Video).tags) ? ((vid as Video).tags as string[]) : [];
+            const ranked = (recData as unknown as VideoWithProfile[])
+              .filter((item) => item.id !== id && (item.visibility ?? 'public') === 'public')
+              .map((item) => {
+                let score = 0;
+                const itemTags = Array.isArray((item as Video).tags) ? ((item as Video).tags as string[]) : [];
+                const sharedTags = itemTags.filter((t) => currentTags.includes(t)).length;
+                score += sharedTags * 10;
+                if (item.user_id === vid.user_id) score += 6;
+                score += (item.boost_count || 0) * 2 + (item.view_count || 0) * 0.1;
+                return { item, score };
+              })
+              .sort((a, b) => b.score - a.score)
+              .map((x) => x.item)
+              .slice(0, 10);
+
+            setRecommendations(ranked);
+          }
+        } catch {
+          // ignore recommendations error
+        } finally {
+          if (active) setRecsLoading(false);
         }
-        if (typeof recQuery.eq === 'function') {
-          recQuery = recQuery.eq('is_quickclip', false);
-        }
-        if (typeof recQuery.limit === 'function') {
-          recQuery = recQuery.limit(20);
-        }
-        const { data: recData } = await recQuery;
+      };
 
-        if (active && recData && Array.isArray(recData)) {
-          const currentTags = Array.isArray((vid as any).tags) ? ((vid as any).tags as string[]) : [];
-          const ranked = (recData as unknown as VideoWithProfile[])
-            .filter((item) => item.id !== id)
-            .map((item) => {
-              let score = 0;
-              const itemTags = Array.isArray((item as any).tags) ? ((item as any).tags as string[]) : [];
-              const sharedTags = itemTags.filter((t) => currentTags.includes(t)).length;
-              score += sharedTags * 10;
-              if (item.user_id === vid.user_id) score += 6;
-              score += (item.boost_count || 0) * 2 + (item.view_count || 0) * 0.1;
-              return { item, score };
-            })
-            .sort((a, b) => b.score - a.score)
-            .map((x) => x.item)
-            .slice(0, 10);
-
-          setRecommendations(ranked);
-          setRecsLoading(false);
-        } else if (active) {
-          setRecsLoading(false);
-        }
-      } catch {
-        if (active) setRecsLoading(false);
-      }
-
-      // ── 8. Check saved watch progress for resume ───────────────────────────
-      try {
-        const savedProgress = await getWatchProgress(id, user);
+      const applyResume = async () => {
+        const savedProgress = await resumePromise;
         if (active && savedProgress && savedProgress >= 5) {
+          resumedTimeRef.current = savedProgress;
           setResumedTime(savedProgress);
           setShowResumeBanner(true);
-          if (videoRef.current) {
+          if (videoRef.current && videoRef.current.readyState >= 1 && !appliedResumeRef.current) {
             videoRef.current.currentTime = savedProgress;
+            appliedResumeRef.current = true;
           }
         }
-      } catch {
-        // ignore progress check error
-      }
+      };
 
-      if (active) setLoading(false);
+      await Promise.all([
+        watchLaterPromise,
+        loadCreator(),
+        countView(),
+        loadUserReactions(),
+        loadComments(),
+        loadRecommendations(),
+        applyResume(),
+      ]);
     })();
 
     // Listen for watch later custom events
@@ -243,16 +281,19 @@ export function WatchPage({ id }: { id: string }) {
       cancelCountdown();
       window.removeEventListener('aupv_watch_later_change', handleWatchLaterChange);
       // Save progress on unmount if playing
-      if (videoRef.current && videoRef.current.currentTime > 5 && videoRef.current.duration > 0) {
-        void saveWatchProgress(id, videoRef.current.currentTime, videoRef.current.duration, user, videoMetaRef.current);
+      const snap = playbackSnapshotRef.current;
+      if (snap.time > 5 && snap.duration > 0) {
+        void saveWatchProgress(id, snap.time, snap.duration, authUser, metaSnapshot);
       }
     };
-  }, [id, user]);
+  }, [id, userId, cancelCountdown]);
 
   // Video playback callbacks
   const handleLoadedMetadata = () => {
-    if (resumedTime && videoRef.current && resumedTime > 5) {
-      videoRef.current.currentTime = resumedTime;
+    const resumeTarget = resumedTimeRef.current;
+    if (!appliedResumeRef.current && resumeTarget && videoRef.current && resumeTarget > 5) {
+      videoRef.current.currentTime = resumeTarget;
+      appliedResumeRef.current = true;
     }
   };
 
@@ -260,7 +301,8 @@ export function WatchPage({ id }: { id: string }) {
     if (!videoRef.current) return;
     const current = videoRef.current.currentTime;
     const duration = videoRef.current.duration;
-    if (Math.abs(current - lastSavedTime.current) >= 5) {
+    playbackSnapshotRef.current = { time: current, duration };
+    if (current >= 5 && Math.abs(current - lastSavedTime.current) >= 5) {
       lastSavedTime.current = current;
       recordProgress(current, duration);
     }
@@ -268,6 +310,10 @@ export function WatchPage({ id }: { id: string }) {
 
   const handlePause = () => {
     if (videoRef.current && videoRef.current.currentTime > 5 && videoRef.current.duration > 0) {
+      playbackSnapshotRef.current = {
+        time: videoRef.current.currentTime,
+        duration: videoRef.current.duration,
+      };
       recordProgress(videoRef.current.currentTime, videoRef.current.duration);
     }
   };
@@ -283,8 +329,8 @@ export function WatchPage({ id }: { id: string }) {
     const nextVid = recommendations[0];
     if (!nextVid) return;
 
-    setCountdown(5);
     cancelCountdown();
+    setCountdown(5);
 
     countdownIntervalRef.current = setInterval(() => {
       setCountdown((prev) => {
@@ -502,7 +548,7 @@ export function WatchPage({ id }: { id: string }) {
     return (
       <div className="mx-auto max-w-5xl px-4 py-24 text-center">
         <p className="text-slate-400">{error ?? 'Unable to load video.'}</p>
-        <button onClick={() => navigate({ name: 'feed' })} className="mt-4 text-amber-400 hover:underline">
+        <button onClick={() => navigate({ name: 'feed' })} className="mt-4 inline-flex min-h-11 items-center rounded-lg px-4 py-2 text-amber-400 hover:underline">
           Back to feed
         </button>
       </div>
@@ -527,6 +573,7 @@ export function WatchPage({ id }: { id: string }) {
               ref={videoRef}
               key={video.video_url}
               src={video.video_url}
+              poster={video.thumbnail_url || undefined}
               controls
               autoPlay
               playsInline
@@ -697,7 +744,8 @@ export function WatchPage({ id }: { id: string }) {
           )}
 
           {/* Mobile Recommendations (shown between Creator and Talks on small screens) */}
-          <div className="block lg:hidden rounded-2xl border border-white/5 bg-[#14141c] p-4">
+          {!isDesktop && (
+          <div className="rounded-2xl border border-white/5 bg-[#14141c] p-4">
             <div className="flex items-center justify-between pb-3">
               <h3 className="font-bold text-white text-sm sm:text-base">Up Next</h3>
               <div className="flex items-center gap-2">
@@ -706,6 +754,7 @@ export function WatchPage({ id }: { id: string }) {
                   type="button"
                   role="switch"
                   aria-checked={autoplay}
+                  aria-label="Toggle autoplay"
                   onClick={toggleAutoplay}
                   className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors ${
                     autoplay ? 'bg-amber-400' : 'bg-white/20'
@@ -735,6 +784,7 @@ export function WatchPage({ id }: { id: string }) {
               </div>
             )}
           </div>
+          )}
 
           {/* Talks (Comments) */}
           <div className="pt-2">
@@ -803,7 +853,8 @@ export function WatchPage({ id }: { id: string }) {
         </div>
 
         {/* Sidebar Column (Desktop "Up Next" Recommendations & Autoplay) */}
-        <div className="hidden lg:block lg:col-span-4 space-y-4">
+        {isDesktop && (
+        <div className="lg:col-span-4 space-y-4">
           <div className="rounded-2xl border border-white/5 bg-[#14141c] p-4 sticky top-20">
             <div className="flex items-center justify-between pb-3 border-b border-white/5">
               <h3 className="font-bold text-white text-base">Up Next</h3>
@@ -843,6 +894,7 @@ export function WatchPage({ id }: { id: string }) {
             </div>
           </div>
         </div>
+        )}
       </div>
 
       {/* Report Modal */}

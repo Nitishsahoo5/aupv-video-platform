@@ -1,20 +1,31 @@
+import { lazy, Suspense } from 'react';
 import { AuthProvider, useAuth } from '@/lib/auth';
 import { useRoute } from '@/lib/router';
 import { Header } from '@/components/Header';
 import { FeedPage } from '@/pages/FeedPage';
-import { QuickClipsPage } from '@/pages/QuickClipsPage';
 import { WatchPage } from '@/pages/WatchPage';
-import { CreatorPage } from '@/pages/CreatorPage';
-import { UploadPage } from '@/pages/UploadPage';
-import { CollectionsPage, CollectionDetailPage } from '@/pages/CollectionsPage';
-import { ProfilePage } from '@/pages/ProfilePage';
-import { AuthPage } from '@/pages/AuthPage';
-import { SearchPage } from '@/pages/SearchPage';
-import { StudioPage } from '@/pages/StudioPage';
-import { AlertsPage } from '@/pages/AlertsPage';
-import { AdminPage } from '@/pages/AdminPage';
-import { HistoryPage } from '@/pages/HistoryPage';
 import { Loader2 } from 'lucide-react';
+
+const QuickClipsPage = lazy(() => import('@/pages/QuickClipsPage').then((m) => ({ default: m.QuickClipsPage })));
+const CreatorPage = lazy(() => import('@/pages/CreatorPage').then((m) => ({ default: m.CreatorPage })));
+const UploadPage = lazy(() => import('@/pages/UploadPage').then((m) => ({ default: m.UploadPage })));
+const CollectionsPage = lazy(() => import('@/pages/CollectionsPage').then((m) => ({ default: m.CollectionsPage })));
+const CollectionDetailPage = lazy(() => import('@/pages/CollectionsPage').then((m) => ({ default: m.CollectionDetailPage })));
+const ProfilePage = lazy(() => import('@/pages/ProfilePage').then((m) => ({ default: m.ProfilePage })));
+const AuthPage = lazy(() => import('@/pages/AuthPage').then((m) => ({ default: m.AuthPage })));
+const SearchPage = lazy(() => import('@/pages/SearchPage').then((m) => ({ default: m.SearchPage })));
+const StudioPage = lazy(() => import('@/pages/StudioPage').then((m) => ({ default: m.StudioPage })));
+const AlertsPage = lazy(() => import('@/pages/AlertsPage').then((m) => ({ default: m.AlertsPage })));
+const AdminPage = lazy(() => import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })));
+const HistoryPage = lazy(() => import('@/pages/HistoryPage').then((m) => ({ default: m.HistoryPage })));
+
+function PageFallback() {
+  return (
+    <div className="flex min-h-[50vh] items-center justify-center">
+      <Loader2 className="h-7 w-7 aupv-spin text-amber-400" />
+    </div>
+  );
+}
 
 function Routes() {
   const [route] = useRoute();
@@ -24,36 +35,45 @@ function Routes() {
       return <FeedPage initialTab="latest" />;
     case 'trending':
       return <FeedPage initialTab="trending" />;
-    case 'quickclips':
-      return <QuickClipsPage />;
     case 'watch':
       return <WatchPage id={route.id} />;
-    case 'creator':
-      return <CreatorPage id={route.id} />;
-    case 'upload':
-      return <UploadPage />;
-    case 'collections':
-      return <CollectionsPage />;
-    case 'collection':
-      return <CollectionDetailPage id={route.id} />;
-    case 'profile':
-      return <ProfilePage />;
-    case 'login':
-      return <AuthPage key="login" mode="login" />;
-    case 'signup':
-      return <AuthPage key="signup" mode="signup" />;
-    case 'search':
-      return <SearchPage initialQuery={route.q} />;
-    case 'studio':
-      return <StudioPage />;
-    case 'alerts':
-      return <AlertsPage />;
-    case 'history':
-      return <HistoryPage />;
-    case 'admin':
-      return <AdminPage />;
     default:
-      return <FeedPage initialTab="latest" />;
+      return (
+        <Suspense fallback={<PageFallback />}>
+          {(() => {
+            switch (route.name) {
+              case 'quickclips':
+                return <QuickClipsPage />;
+              case 'creator':
+                return <CreatorPage id={route.id} />;
+              case 'upload':
+                return <UploadPage />;
+              case 'collections':
+                return <CollectionsPage />;
+              case 'collection':
+                return <CollectionDetailPage id={route.id} />;
+              case 'profile':
+                return <ProfilePage />;
+              case 'login':
+                return <AuthPage key="login" mode="login" />;
+              case 'signup':
+                return <AuthPage key="signup" mode="signup" />;
+              case 'search':
+                return <SearchPage initialQuery={route.q} />;
+              case 'studio':
+                return <StudioPage />;
+              case 'alerts':
+                return <AlertsPage />;
+              case 'history':
+                return <HistoryPage />;
+              case 'admin':
+                return <AdminPage />;
+              default:
+                return <FeedPage initialTab="latest" />;
+            }
+          })()}
+        </Suspense>
+      );
   }
 }
 

@@ -18,6 +18,14 @@ export type Route =
   | { name: 'alerts' }
   | { name: 'admin' };
 
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 export function parseHash(hash: string): Route {
   const h = hash.replace(/^#\/?/, '').trim();
   if (!h) return { name: 'feed' };
@@ -33,7 +41,7 @@ export function parseHash(hash: string): Route {
     case 'login': return { name: 'login' };
     case 'signup': return { name: 'signup' };
     case 'profile': return { name: 'profile' };
-    case 'search': return { name: 'search', q: parts[1] ? decodeURIComponent(parts[1]) : '' };
+    case 'search': return { name: 'search', q: parts[1] ? safeDecode(parts[1]) : '' };
     case 'studio': return { name: 'studio' };
     case 'history': return { name: 'history' };
     case 'alerts': return { name: 'alerts' };

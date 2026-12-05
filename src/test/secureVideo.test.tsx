@@ -127,4 +127,58 @@ describe('secure video playback', () => {
     expect(storageVideoPath('https://local.example.test/storage/v1/object/public/videos/user/a.mp4')).toBe('user/a.mp4');
     expect(storageVideoPath('https://other.example.test/storage/v1/object/public/videos/user/a.mp4')).toBeNull();
   });
+  it('requests an authorized signed URL for stored poster thumbnail', async () => {
+    createSignedUrl.mockImplementation(async (path: string) => {
+      if (path === 'user/thumb.jpg') {
+        return { data: { signedUrl: 'https://signed.example.test/thumb.jpg' }, error: null };
+      }
+      return { data: { signedUrl: 'https://signed.example.test/video.mp4' }, error: null };
+    });
+    const { container } = render(
+      <SecureVideo src="storage:videos/user/video.mp4" poster="storage:videos/user/thumb.jpg" />
+    );
+    await waitFor(() =>
+      expect(container.querySelector('video')?.getAttribute('poster')).toBe(
+        'https://signed.example.test/thumb.jpg'
+      )
+    );
+    expect(createSignedUrl).toHaveBeenCalledWith('user/thumb.jpg', 300);
+  });
+  it('passes through external poster URLs without signing', async () => {
+    createSignedUrl.mockResolvedValue({ data: { signedUrl: 'https://signed.example.test/video' }, error: null });
+    const { container } = render(
+      <SecureVideo src="storage:videos/user/video.mp4" poster="https://external.cdn/poster.jpg" />
+    );
+    await waitFor(() => expect(container.querySelector('video')?.getAttribute('poster')).toBe('https://external.cdn/poster.jpg'));
+  });
+  it('renews signed poster URLs before expiration and re-signs on retry', async () => {
+    vi.useFakeTimers();
+    let thumbCalls = 0;
+    createSignedUrl.mockImplementation(async (path: string) => {
+      if (path === 'user/thumb.jpg') {
+        thumbCalls++;
+        return { data: { signedUrl: `https://signed.example.test/thumb-${thumbCalls}.jpg` }, error: null };
+      }
+      return { data: { signedUrl: 'https://signed.example.test/video.mp4' }, error: null };
+    });
+
+    const { container } = render(
+      <SecureVideo src="storage:videos/user/video.mp4" poster="storage:videos/user/thumb.jpg" />
+    );
+    await act(async () => {});
+    expect(container.querySelector('video')?.getAttribute('poster')).toBe('https://signed.example.test/thumb-1.jpg');
+
+    // Advance 4 minutes (240,000ms) to trigger automatic renewal
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(240_000);
+    });
+    expect(container.querySelector('video')?.getAttribute('poster')).toBe('https://signed.example.test/thumb-2.jpg');
+    expect(thumbCalls).toBe(2);
+  });
+  it('leaves poster undefined for videos without thumbnails', async () => {
+    createSignedUrl.mockResolvedValue({ data: { signedUrl: 'https://signed.example.test/video' }, error: null });
+    const { container } = render(<SecureVideo src="storage:videos/user/video.mp4" poster={undefined} />);
+    await waitFor(() => expect(container.querySelector('video')?.getAttribute('src')).toBeTruthy());
+    expect(container.querySelector('video')?.getAttribute('poster')).toBeNull();
+  });
 });

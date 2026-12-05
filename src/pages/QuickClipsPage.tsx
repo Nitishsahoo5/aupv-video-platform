@@ -1,6 +1,6 @@
 import { SecureVideo } from '@/components/SecureVideo';
 import { useEffect, useState, useRef, useCallback } from 'react';
-import { Zap, Share2, MessageCircle, ChevronUp, ChevronDown } from 'lucide-react';
+import { Zap, Share2, MessageCircle, ChevronUp, ChevronDown, ArrowLeft } from 'lucide-react';
 import { supabase, type VideoWithProfile } from '@/lib/supabase';
 import { useAuth } from '@/lib/auth';
 import { navigate } from '@/lib/router';
@@ -11,6 +11,7 @@ export function QuickClipsPage() {
   const [clips, setClips] = useState<VideoWithProfile[]>([]);
   const [index, setIndex] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
   const [boostedSet, setBoostedSet] = useState<Set<string>>(new Set());
   const [boostCounts, setBoostCounts] = useState<Record<string, number>>({});
   const containerRef = useRef<HTMLDivElement>(null);
@@ -20,19 +21,30 @@ export function QuickClipsPage() {
   useEffect(() => {
     let active = true;
     (async () => {
-      const { data } = await supabase
-        .from('videos')
-        .select('*, profile:aupv_video_profile(id, display_name, bio, avatar_url, created_at)')
-        .eq('is_quickclip', true)
-        .order('boost_count', { ascending: false })
-        .limit(30);
-      if (active) {
-        const list = (data as unknown as VideoWithProfile[]) ?? [];
+      try {
+        const { data, error: queryError } = await supabase
+          .from('videos')
+          .select('*, profile:aupv_video_profile(id, display_name, bio, avatar_url, created_at)')
+          .eq('is_quickclip', true)
+          .order('boost_count', { ascending: false })
+          .limit(30);
+        if (!active) return;
+        if (queryError) {
+          setError(true);
+          setLoading(false);
+          return;
+        }
+        const list = ((data as unknown as VideoWithProfile[]) ?? []).filter(
+          (c) => (c.visibility ?? 'public') === 'public'
+        );
         setClips(list);
         const counts: Record<string, number> = {};
         list.forEach((c) => { counts[c.id] = c.boost_count; });
         setBoostCounts(counts);
-        setLoading(false);
+      } catch {
+        if (active) setError(true);
+      } finally {
+        if (active) setLoading(false);
       }
     })();
     return () => { active = false; };
@@ -53,7 +65,7 @@ export function QuickClipsPage() {
       const el = videoRefs.current[c.id];
       if (!el) return;
       if (i === index) {
-        el.play().catch(() => {});
+        el.play()?.catch(() => {});
       } else {
         el.pause();
         el.currentTime = 0;
@@ -112,20 +124,37 @@ export function QuickClipsPage() {
 
   if (loading) {
     return (
-      <div className="flex h-[calc(100vh-4rem)] items-center justify-center">
+      <div className="flex h-[100dvh] items-center justify-center">
         <Zap className="h-8 w-8 text-amber-400 aupv-spin" />
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="flex h-[100dvh] flex-col items-center justify-center px-4 text-center">
+        <Zap className="h-10 w-10 text-rose-400" />
+        <p role="alert" className="mt-3 text-rose-400">Unable to load QuickClips. Please try again.</p>
+        <button onClick={() => navigate({ name: 'feed' })} className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-lg bg-white/10 px-4 py-2 text-sm font-semibold text-white hover:bg-white/20">
+          <ArrowLeft className="h-4 w-4" /> Back to feed
+        </button>
       </div>
     );
   }
 
   if (clips.length === 0) {
     return (
-      <div className="flex h-[calc(100vh-4rem)] flex-col items-center justify-center text-center">
+      <div className="flex h-[100dvh] flex-col items-center justify-center px-4 text-center">
         <Zap className="h-10 w-10 text-slate-600" />
         <p className="mt-3 text-slate-400">No QuickClips yet.</p>
-        <button onClick={() => navigate({ name: 'upload' })} className="mt-4 inline-flex min-h-11 items-center rounded-lg px-4 py-2 text-sm font-semibold text-amber-400 hover:underline hover:bg-white/5">
-          Upload the first one
-        </button>
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+          <button onClick={() => navigate({ name: 'feed' })} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-white/10 px-4 py-2 text-sm font-semibold text-white hover:bg-white/20">
+            <ArrowLeft className="h-4 w-4" /> Back to feed
+          </button>
+          <button onClick={() => navigate({ name: 'upload' })} className="inline-flex min-h-11 items-center rounded-lg px-4 py-2 text-sm font-semibold text-amber-400 hover:underline hover:bg-white/5">
+            Upload the first one
+          </button>
+        </div>
       </div>
     );
   }
@@ -135,32 +164,45 @@ export function QuickClipsPage() {
   return (
     <div
       ref={containerRef}
-      className="relative flex h-[calc(100vh-4rem)] items-center justify-center bg-black overflow-hidden"
+      className="relative flex h-[100dvh] items-center justify-center bg-black overflow-hidden"
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}
     >
-      {/* Video */}
-      {clips.map((c, i) => (
-        <SecureVideo
-          key={c.id}
-          ref={(el) => { videoRefs.current[c.id] = el; }}
-          src={c.video_url}
-          loop
-          autoPlay={i === index}
-          playsInline
-          muted={false}
-          showStatus={i === index}
-          statusClassName="absolute left-4 right-4 top-4 z-30 rounded-xl bg-black/90 p-3 text-center text-sm text-white"
-          preload={Math.abs(i - index) <= 1 ? 'auto' : 'none'}
-          className={`absolute inset-0 h-full w-full object-contain transition-opacity duration-300 ${i === index ? 'opacity-100 z-10' : 'opacity-0 z-0'}`}
-          onClick={() => {
-            const el = videoRefs.current[c.id];
-            if (!el) return;
-            if (el.paused) el.play().catch(() => {});
-            else el.pause();
-          }}
-        />
-      ))}
+      <button
+        type="button"
+        onClick={() => navigate({ name: 'feed' })}
+        aria-label="Back to feed"
+        className="absolute left-3 top-3 z-30 flex min-h-11 min-w-11 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-md transition hover:bg-black/80"
+      >
+        <ArrowLeft className="h-5 w-5" />
+      </button>
+
+      {/* Windowed video rendering: only mount previous, current, and next clip */}
+      {clips.map((c, i) => {
+        if (Math.abs(i - index) > 1) return null;
+        return (
+          <SecureVideo
+            key={c.id}
+            ref={(el) => { videoRefs.current[c.id] = el; }}
+            src={c.video_url}
+            poster={c.thumbnail_url || undefined}
+            loop
+            autoPlay={i === index}
+            playsInline
+            muted={false}
+            showStatus={i === index}
+            statusClassName="absolute left-4 right-4 top-16 z-30 rounded-xl bg-black/90 p-3 text-center text-sm text-white"
+            preload="auto"
+            className={`absolute inset-0 h-full w-full object-contain transition-opacity duration-300 ${i === index ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'}`}
+            onClick={() => {
+              const el = videoRefs.current[c.id];
+              if (!el) return;
+              if (el.paused) el.play()?.catch(() => {});
+              else el.pause();
+            }}
+          />
+        );
+      })}
 
       {/* Overlay info */}
       <div className="absolute bottom-0 left-0 right-0 z-20 p-4 pb-6 bg-gradient-to-t from-black/80 via-black/30 to-transparent pointer-events-none">

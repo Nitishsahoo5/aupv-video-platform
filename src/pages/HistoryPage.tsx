@@ -1,4 +1,5 @@
 import { SecureVideo } from '@/components/SecureVideo';
+import { SecureThumbnail } from '@/components/SecureThumbnail';
 import { useEffect, useState } from 'react';
 import { History, Trash2, X, Loader2 } from 'lucide-react';
 import { supabase, type Video, type Profile } from '@/lib/supabase';
@@ -112,13 +113,22 @@ export function HistoryPage() {
                   onClick={() => navigate({ name: 'watch', id: v.id })}
                   className="shrink-0"
                 >
-                  <SecureVideo
-                    src={v.video_url}
-                    muted
-                    playsInline
-                    preload="metadata"
-                    className="h-14 w-24 rounded-lg object-cover bg-black"
-                  />
+                  {v.thumbnail_url ? (
+                    <SecureThumbnail
+                      src={v.thumbnail_url}
+                      alt={v.title}
+                      className="h-14 w-24 rounded-lg object-cover bg-black"
+                      fallback={<div className="h-14 w-24 rounded-lg bg-slate-900" />}
+                    />
+                  ) : (
+                    <SecureVideo
+                      src={v.video_url}
+                      muted
+                      playsInline
+                      preload="metadata"
+                      className="h-14 w-24 rounded-lg object-cover bg-black"
+                    />
+                  )}
                 </button>
                 <div className="min-w-0 flex-1">
                   <button

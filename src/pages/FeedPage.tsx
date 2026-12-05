@@ -2,9 +2,9 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { Flame, Sparkles, Zap, Clock, X, Play } from 'lucide-react';
 import { supabase, type VideoWithProfile } from '@/lib/supabase';
 import { VideoCard, VideoCardSkeleton } from '@/components/VideoCard';
+import { SecureThumbnail } from '@/components/SecureThumbnail';
 import { useAuth } from '@/lib/auth';
 import { navigate } from '@/lib/router';
-import { SecureVideo } from '@/components/SecureVideo';
 import { formatDuration } from '@/lib/ui';
 import {
   getContinueWatchingList,
@@ -27,6 +27,10 @@ export function FeedPage({ initialTab = 'latest' }: { initialTab?: Tab }) {
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const loadingRef = useRef(false);
+  const videosRef = useRef<VideoWithProfile[]>([]);
+  videosRef.current = videos;
+  const tabRef = useRef<Tab>(tab);
+  tabRef.current = tab;
 
   // Load Continue Watching shelf
   useEffect(() => {
@@ -68,8 +72,11 @@ export function FeedPage({ initialTab = 'latest' }: { initialTab?: Tab }) {
       if (tab === 'trending') {
         query = query
           .order('boost_count', { ascending: false })
-          .order('view_count', { ascending: false })
-          .range(0, PAGE_SIZE - 1);
+          .order('view_count', { ascending: false });
+        if (typeof (query as unknown as { order?: unknown }).order === 'function') {
+          query = query.order('id', { ascending: false });
+        }
+        query = query.range(0, PAGE_SIZE - 1);
       } else {
         query = query.order('created_at', { ascending: false }).limit(PAGE_SIZE);
       }
@@ -84,9 +91,10 @@ export function FeedPage({ initialTab = 'latest' }: { initialTab?: Tab }) {
           return;
         }
 
-        const batch = (data as unknown as VideoWithProfile[]) ?? [];
+        const rawBatch = (data as unknown as VideoWithProfile[]) ?? [];
+        const batch = rawBatch.filter((v) => (v.visibility ?? 'public') === 'public');
         setVideos(batch);
-        setHasMore(batch.length >= PAGE_SIZE);
+        setHasMore(rawBatch.length >= PAGE_SIZE);
         setLoading(false);
         loadingRef.current = false;
       } catch {
@@ -106,6 +114,8 @@ export function FeedPage({ initialTab = 'latest' }: { initialTab?: Tab }) {
   // Load More function for infinite scroll
   const loadMore = useCallback(async () => {
     if (loadingRef.current || !hasMore || loading) return;
+    const requestTab = tab;
+    const currentVideos = videosRef.current;
     loadingRef.current = true;
     setLoadingMore(true);
 
@@ -115,8 +125,8 @@ export function FeedPage({ initialTab = 'latest' }: { initialTab?: Tab }) {
         .select('*, profile:aupv_video_profile(id, display_name, bio, avatar_url, created_at)')
         .eq('is_quickclip', false);
 
-      if (tab === 'latest') {
-        const oldestVideo = videos[videos.length - 1];
+      if (requestTab === 'latest') {
+        const oldestVideo = currentVideos[currentVideos.length - 1];
         if (oldestVideo?.created_at) {
           query = query
             .order('created_at', { ascending: false })
@@ -126,20 +136,25 @@ export function FeedPage({ initialTab = 'latest' }: { initialTab?: Tab }) {
           query = query.order('created_at', { ascending: false }).limit(PAGE_SIZE);
         }
       } else {
-        // Trending range pagination
-        const offset = videos.length;
+        // Trending range pagination with deterministic tie-breaker
+        const offset = currentVideos.length;
         query = query
           .order('boost_count', { ascending: false })
-          .order('view_count', { ascending: false })
-          .range(offset, offset + PAGE_SIZE - 1);
+          .order('view_count', { ascending: false });
+        if (typeof (query as unknown as { order?: unknown }).order === 'function') {
+          query = query.order('id', { ascending: false });
+        }
+        query = query.range(offset, offset + PAGE_SIZE - 1);
       }
 
       const { data, error: err } = await query;
+      if (tabRef.current !== requestTab) return;
       if (err || !data) {
         setHasMore(false);
       } else {
-        const newBatch = (data as unknown as VideoWithProfile[]) ?? [];
-        if (newBatch.length < PAGE_SIZE) {
+        const rawBatch = (data as unknown as VideoWithProfile[]) ?? [];
+        const newBatch = rawBatch.filter((v) => (v.visibility ?? 'public') === 'public');
+        if (rawBatch.length < PAGE_SIZE) {
           setHasMore(false);
         }
         setVideos((prev) => {
@@ -149,12 +164,14 @@ export function FeedPage({ initialTab = 'latest' }: { initialTab?: Tab }) {
         });
       }
     } catch {
-      setHasMore(false);
+      if (tabRef.current === requestTab) setHasMore(false);
     } finally {
-      setLoadingMore(false);
-      loadingRef.current = false;
+      if (tabRef.current === requestTab) {
+        setLoadingMore(false);
+        loadingRef.current = false;
+      }
     }
-  }, [hasMore, loading, tab, videos]);
+  }, [hasMore, loading, tab]);
 
   // IntersectionObserver for bottom sentinel
   useEffect(() => {
@@ -205,10 +222,15 @@ export function FeedPage({ initialTab = 'latest' }: { initialTab?: Tab }) {
                 >
                   <div className="relative aspect-video bg-black overflow-hidden">
                     {item.thumbnail_url ? (
-                      <img
+                      <SecureThumbnail
                         src={item.thumbnail_url}
                         alt={item.title || 'Video preview'}
                         className="h-full w-full object-cover"
+                        fallback={
+                          <div className="h-full w-full flex items-center justify-center bg-slate-900">
+                            <Play className="h-8 w-8 text-white/40" />
+                          </div>
+                        }
                       />
                     ) : (
                       <div className="h-full w-full flex items-center justify-center bg-slate-900">

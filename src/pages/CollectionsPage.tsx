@@ -1,44 +1,57 @@
 import { SecureVideo } from '@/components/SecureVideo';
-import { useEffect, useState } from 'react';
+import { SecureThumbnail } from '@/components/SecureThumbnail';
+import { useCallback, useEffect, useState } from 'react';
 import { FolderHeart, Plus, Trash2, Loader2, X } from 'lucide-react';
 import { supabase, type Collection, type Profile } from '@/lib/supabase';
 import { useAuth } from '@/lib/auth';
 import { navigate } from '@/lib/router';
 import { Avatar, formatCount } from '@/lib/ui';
 
-type CollectionWithProfile = Collection & { profile?: Profile; item_count?: number };
+type CollectionWithProfile = Collection & {
+  profile?: Profile;
+  item_count?: number;
+  collection_items?: Array<{ count: number }> | { count: number };
+};
 
 export function CollectionsPage() {
   const { user } = useAuth();
   const [collections, setCollections] = useState<CollectionWithProfile[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState('');
   const [desc, setDesc] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
-    const { data } = await supabase
-      .from('collections')
-      .select('*, profile:aupv_collection_profile(id, display_name, bio, avatar_url, created_at)');
-    // counts
-    const withCounts = await Promise.all(
-      (data as unknown as CollectionWithProfile[] ?? []).map(async (c) => {
-        const { count } = await supabase
-          .from('collection_items')
-          .select('*', { count: 'exact', head: true })
-          .eq('collection_id', c.id);
-        return { ...c, item_count: count ?? 0 };
-      })
-    );
-    setCollections(withCounts);
-    setLoading(false);
-  };
+    setError(false);
+    try {
+      const { data, error: queryError } = await supabase
+        .from('collections')
+        .select('*, profile:aupv_collection_profile(id, display_name, bio, avatar_url, created_at), collection_items(count)');
+      if (queryError) {
+        setError(true);
+        setCollections([]);
+        return;
+      }
+      const rows = (data as unknown as CollectionWithProfile[] ?? []).map((c) => {
+        const ci = c.collection_items;
+        const count = Array.isArray(ci) ? ci[0]?.count ?? 0 : ci?.count ?? 0;
+        return { ...c, item_count: count };
+      });
+      setCollections(rows);
+    } catch {
+      setError(true);
+      setCollections([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    load();
-  }, []);
+    void load();
+  }, [load]);
 
   const create = async () => {
     if (!user) {
@@ -95,6 +108,10 @@ export function CollectionsPage() {
             <div key={i} className="h-32 rounded-2xl bg-white/5 aupv-shimmer relative overflow-hidden" />
           ))}
         </div>
+      ) : error ? (
+        <p role="alert" className="py-12 text-center text-rose-400">
+          Unable to load collections. Please try again.
+        </p>
       ) : collections.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-24 text-center">
           <FolderHeart className="h-10 w-10 text-slate-600" />
@@ -185,7 +202,7 @@ export function CollectionsPage() {
 export function CollectionDetailPage({ id }: { id: string }) {
   const { user } = useAuth();
   const [collection, setCollection] = useState<Collection | null>(null);
-  const [videos, setVideos] = useState<{ id: string; title: string; video_url: string; boost_count: number; profile?: Profile }[]>([]);
+  const [videos, setVideos] = useState<{ id: string; title: string; video_url: string; thumbnail_url?: string; boost_count: number; profile?: Profile }[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -203,7 +220,7 @@ export function CollectionDetailPage({ id }: { id: string }) {
       if (ids.length) {
         const { data: vids } = await supabase
           .from('videos')
-          .select('id, title, video_url, boost_count, profile:aupv_video_profile(id, display_name, bio, avatar_url, created_at)')
+          .select('id, title, video_url, thumbnail_url, boost_count, profile:aupv_video_profile(id, display_name, bio, avatar_url, created_at)')
           .in('id', ids);
         if (active) setVideos((vids as unknown as typeof videos) ?? []);
       }
@@ -240,10 +257,19 @@ export function CollectionDetailPage({ id }: { id: string }) {
           {videos.map((v) => (
             <div key={v.id} className="group relative rounded-2xl overflow-hidden border border-white/5 bg-[#14141c]">
               <button onClick={() => navigate({ name: 'watch', id: v.id })} className="block w-full text-left">
-                <SecureVideo src={v.video_url} muted loop playsInline preload="metadata" className="aspect-video w-full bg-black object-cover"
-                  onMouseEnter={(e) => e.currentTarget.play().catch(() => {})}
-                  onMouseLeave={(e) => { e.currentTarget.pause(); e.currentTarget.currentTime = 0; }}
-                />
+                {v.thumbnail_url ? (
+                  <SecureThumbnail
+                    src={v.thumbnail_url}
+                    alt={v.title}
+                    className="aspect-video w-full bg-black object-cover"
+                    fallback={<div className="aspect-video w-full bg-slate-900" />}
+                  />
+                ) : (
+                  <SecureVideo src={v.video_url} muted loop playsInline preload="metadata" className="aspect-video w-full bg-black object-cover"
+                    onMouseEnter={(e) => e.currentTarget.play().catch(() => {})}
+                    onMouseLeave={(e) => { e.currentTarget.pause(); e.currentTarget.currentTime = 0; }}
+                  />
+                )}
                 <div className="p-3">
                   <h3 className="line-clamp-2 text-sm font-semibold">{v.title}</h3>
                   <p className="mt-1 text-xs text-slate-400">{v.profile?.display_name}</p>

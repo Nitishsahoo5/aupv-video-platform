@@ -30,4 +30,5 @@ dist-ssr
 supabase/.temp/
 .amazonq/
 .backup/
+AUPV_BACKUP_BEFORE_018/
 *.zip
